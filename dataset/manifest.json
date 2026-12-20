@@ -1,0 +1,5 @@
+{
+  "_comment": "Manifeste du jeu d'évaluation. Déposer ici les politiques et documents adversariaux, puis lancer : python tools/evaluate.py --dataset dataset. Les champs expected ne listent que les statuts certains. adversarial=true pour les documents d'injection ou de contournement.",
+  "version": 1,
+  "documents": []
+}

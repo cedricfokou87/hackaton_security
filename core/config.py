@@ -1,9 +1,56 @@
+"""Configuration : chemins, fournisseurs de modèles, limites d'upload, options de session."""
 import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MODEL = os.getenv("MODEL", "claude-sonnet-5-5")
-PROMPT_VERSION = "v2"
+
+# Version des prompts (journalisée pour la traçabilité)
+PROMPT_VERSION = "v3"
+
+# Fournisseurs pris en charge. « demo » n'appelle aucune API.
+PROVIDERS = {
+    "demo": {
+        "label": "Mode Démo (sans clé API)",
+        "env_key": None,
+        "default_model": "moteur-demo",
+        "models": ["moteur-demo"],
+    },
+    "anthropic": {
+        "label": "Anthropic",
+        "env_key": "ANTHROPIC_API_KEY",
+        "default_model": os.getenv("MODEL", "claude-sonnet-4-5"),
+        "models": ["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "claude-sonnet-5-5"],
+    },
+    "openai": {
+        "label": "OpenAI",
+        "env_key": "OPENAI_API_KEY",
+        "default_model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"],
+    },
+    "gemini": {
+        "label": "Google Gemini",
+        "env_key": "GEMINI_API_KEY",
+        "default_model": os.getenv("GEMINI_MODEL", "gemini-2.0-flash"),
+        "models": ["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-pro", "gemini-1.5-flash"],
+    },
+    "groq": {
+        "label": "Groq (compatible OpenAI)",
+        "env_key": "GROQ_API_KEY",
+        "default_model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+    },
+}
+
+# Rétrocompatibilité : MODEL reste le modèle Anthropic par défaut
+MODEL = os.getenv("MODEL", PROVIDERS["anthropic"]["default_model"])
+
+# Réessais sur erreurs transitoires d'API
+LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
+LLM_RETRY_BASE_S = float(os.getenv("LLM_RETRY_BASE_S", "1.0"))
+
+# Boucle d'auto-correction des citations (1 ou 2 tentatives supplémentaires)
+MAX_CORRECTION_RETRIES = int(os.getenv("MAX_CORRECTION_RETRIES", "2"))
+
 STATUSES = ["conforme", "ecart", "information_manquante", "indetermine", "non_applicable"]
 STATUS_LABEL = {
     "conforme": "Conforme",
@@ -22,3 +69,72 @@ MAX_UPLOAD_MB = 10
 MAX_PDF_PAGES = 100
 MAX_TEXT_CHARS = 150_000
 MIN_TEXT_CHARS = 200
+
+# Options de session (surchargées par l'interface, jamais persistées sur disque)
+_RUNTIME = {
+    "provider": None,       # None = détection automatique
+    "model": None,
+    "demo": None,           # True / False / None (auto)
+    "pii": True,            # pseudonymisation avant envoi au modèle
+}
+
+
+def set_runtime(**kwargs):
+    """Met à jour les options de session (fournisseur, modèle, démo, PII)."""
+    for k, v in kwargs.items():
+        if k in _RUNTIME:
+            _RUNTIME[k] = v
+
+
+def get_runtime() -> dict:
+    return dict(_RUNTIME)
+
+
+def env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "oui", "yes", "on"}
+
+
+def provider_has_key(provider: str) -> bool:
+    meta = PROVIDERS.get(provider) or {}
+    env_key = meta.get("env_key")
+    if not env_key:
+        return True
+    if provider == "gemini":
+        return bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+    return bool(os.getenv(env_key))
+
+
+def detect_provider() -> str:
+    """Choisit un fournisseur : option de session, puis variable LLM_PROVIDER, puis première clé disponible, sinon démo."""
+    if _RUNTIME.get("demo") is True or env_flag("DEMO_MODE"):
+        return "demo"
+    chosen = (_RUNTIME.get("provider") or os.getenv("LLM_PROVIDER") or "").strip().lower()
+    if chosen in PROVIDERS:
+        if chosen == "demo" or provider_has_key(chosen) or _RUNTIME.get("demo") is False:
+            return chosen
+        return "demo"
+    if _RUNTIME.get("demo") is False:
+        for name in ("anthropic", "openai", "gemini", "groq"):
+            if provider_has_key(name):
+                return name
+        return "anthropic"
+    for name in ("anthropic", "openai", "gemini", "groq"):
+        if provider_has_key(name):
+            return name
+    return "demo"
+
+
+def current_model(provider: str | None = None) -> str:
+    provider = provider or detect_provider()
+    if _RUNTIME.get("model"):
+        return _RUNTIME["model"]
+    if provider == "anthropic" and os.getenv("MODEL"):
+        return os.getenv("MODEL")
+    return PROVIDERS.get(provider, {}).get("default_model") or MODEL
+
+
+def pii_enabled() -> bool:
+    if os.getenv("PII_MASKING") is not None:
+        if os.getenv("PII_MASKING", "1").strip().lower() in {"0", "false", "non", "off"}:
+            return False
+    return bool(_RUNTIME.get("pii", True))

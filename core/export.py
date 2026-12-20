@@ -51,7 +51,8 @@ def build_model(run: AuditRun) -> dict:
         counts[i["niveau"]] = counts.get(i["niveau"], 0) + 1
     return {
         "title": f"Rapport de conformité — {run.filename}", "document": run.filename, "doc_sha256": run.doc_sha,
-        "doctype": doctype.TYPES.get(run.doctype["type"], run.doctype["type"]), "law": LAW_NAME, "model": config.MODEL,
+        "doctype": doctype.TYPES.get(run.doctype["type"], run.doctype["type"]), "law": LAW_NAME,
+        "model": getattr(run, "model", None) or config.MODEL,
         "audited_at": run.created_at, "validated_by": run.workflow["validated_by"], "validated_at": run.workflow["validated_at"],
         "fingerprint": run.workflow["report_fingerprint"], "status": "VALIDÉ", "score": run.score, "counts_by_level": counts,
         "security": {"risk": run.security["risk"], "signals": run.security["signals"], "llm_flags": run.security["llm_flags"]},
