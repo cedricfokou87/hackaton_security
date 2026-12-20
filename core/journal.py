@@ -1,4 +1,8 @@
-"""Journal de décision : chaque étape, les ressources utilisées, l'acteur, l'horodatage. Affiché dans l'interface."""
+"""Journal de décision : chaque étape, outil, recherche, réessai et auto-correction.
+
+Chaque événement porte un horodatage, un acteur, une étape et une durée.
+Un rappel « live » permet à l'interface de diffuser le raisonnement en temps réel.
+"""
 import threading
 from datetime import datetime, timezone
 
@@ -8,17 +12,35 @@ def now() -> str:
 
 
 class Journal:
-    def __init__(self):
+    def __init__(self, on_event=None):
         self.events: list[dict] = []
         self._lock = threading.Lock()
+        self.on_event = on_event
 
     def add(self, step: str, detail: str, *, actor: str = "agent", status: str = "ok",
-            resources: dict | None = None, duration_ms: int | None = None) -> dict:
+            resources: dict | None = None, duration_ms: int | None = None,
+            kind: str = "etape", title: str | None = None) -> dict:
         with self._lock:
-            ev = {"n": len(self.events) + 1, "ts": now(), "actor": actor, "step": step, "status": status,
-                  "detail": detail, "resources": resources or {}, "duration_ms": duration_ms}
+            ev = {
+                "n": len(self.events) + 1,
+                "ts": now(),
+                "actor": actor,
+                "step": step,
+                "status": status,
+                "detail": detail,
+                "resources": resources or {},
+                "duration_ms": duration_ms,
+                "kind": kind,
+                "title": title or step,
+            }
             self.events.append(ev)
-            return ev
+        if self.on_event:
+            try:
+                self.on_event(ev)
+            except Exception:
+                # L'affichage ne doit jamais interrompre l'audit
+                pass
+        return ev
 
     def to_list(self) -> list[dict]:
         return list(self.events)

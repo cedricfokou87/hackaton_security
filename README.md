@@ -1,41 +1,74 @@
 # Agent de conformité — Loi n° 2024/017 (Cameroun)
 
+Application web d'aide à l'audit des fiches de registre, formulaires de collecte et politiques de confidentialité.
+L'agent produit des constats **sourcés** (passage du document + article de loi), vérifiés **par le code**, puis un humain valide avant tout export.
+
 ## Lancer
-    pip install -r requirements.txt
-    export ANTHROPIC_API_KEY=...          # optionnel : export MODEL=claude-sonnet-5-5
-    streamlit run app.py
-    python tests/test_e2e.py              # tests sans clé API (faux LLM) : sécurité, pipeline, workflow, exports
-    python tests/test_ui_smoke.py         # smoke test de l'interface
-    python tools/evaluate.py              # performance sur fiches à défauts connus (clé API requise)
-    python tools/build_law_index.py       # régénère data/law_index.json
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Sans clé API, laissez le **Mode Démo** activé : le pipeline réel s'exécute (contrôles d'upload, injections, pseudonymisation, classification, extraction, évaluation, auto-correction des citations, score, journal, validation humaine, exports).
+
+Avec une clé, désactivez le Mode Démo et choisissez le fournisseur dans la barre latérale :
+
+```bash
+export ANTHROPIC_API_KEY=...     # ou OPENAI_API_KEY / GEMINI_API_KEY / GROQ_API_KEY
+# optionnel :
+export LLM_PROVIDER=anthropic   # anthropic | openai | gemini | groq | demo
+export MODEL=claude-sonnet-4-5
+export DEMO_MODE=1              # force le Mode Démo
+export PII_MASKING=1            # 0 pour désactiver la pseudonymisation par défaut
+```
+
+## Tests et évaluation
+
+```bash
+python tests/test_e2e.py         # sécurité, pipeline, PII, démo, auto-correction, workflow, exports
+python tests/test_ui_smoke.py    # smoke test de l'interface
+python tools/evaluate.py --demo  # performance sur samples/ (Mode Démo)
+python tools/evaluate.py --dataset dataset --demo
+python tools/build_law_index.py  # régénère data/law_index.json
+```
+
+Le dossier `dataset/` attend un `manifest.json` (voir le fichier fourni) et les documents à évaluer. C'est le point d'entrée prévu pour un jeu de politiques réelles et de documents adversariaux.
 
 ## Fonctionnalités → code
+
 | Fonctionnalité | Où |
 |---|---|
-| Import de document (pdf, docx, txt, md) en mémoire | `core/security.py: read_document`, `app.py` onglet 1 |
-| Vérification des uploads (extension, taille, signature, macros, JS PDF, zip bomb, chemin) | `security.verify_upload` |
-| Protection et signalement des injections de prompt (détection FR/EN, caractères invisibles, désarmement des balises, consigne « donnée non fiable », signalement par le modèle, confirmation humaine si risque élevé) | `security.scan_injection / sanitize`, prompts, `pipeline.run_audit` |
-| Identification du type de document (heuristique + modèle) | `core/doctype.py` |
-| Extraction JSON avec extrait exact par champ (20 champs) | `pipeline.extract` |
-| Grille de contrôle (17 critères, articles, gravité, consignes) | `data/checklist.yaml` |
-| Vérification critère par critère | `pipeline.evaluate_one` |
-| Métriques d'évaluation | `pipeline.compute_metrics`, `tools/evaluate.py` |
-| Citations : article + passage exact de la loi + passage exact du document, vérifiés par code | `pipeline.verify`, `lawindex.py` |
-| Classification par niveau de gravité | `pipeline.level_for` |
-| Score global (pondéré, avec fourchette min/max pour les indéterminés) | `pipeline.compute_score` |
-| Journal horodaté (étapes, ressources, acteur), affiché dans l'interface | `core/journal.py`, onglet 3 |
-| Garde-fous : jamais d'article inventé, « source non prouvée » signalée, verdicts dégradés | `pipeline.verify`, prompts |
-| Index de la loi article par article (numéro, titre, thème, texte exact) | `data/law_index.json`, onglet 5 |
-| Approuver / rejeter / modifier chaque constat et chaque correction | `core/workflow.py`, onglet 2 |
-| BROUILLON → VALIDÉ avec le nom du relecteur, horodatage, empreinte ; réouverture motivée | `workflow.validate / reopen` |
-| Rapport et exports (MD, HTML, JSON, DOCX, PDF) **uniquement après validation** | `core/export.py` |
-| Aucune conservation au-delà de la session | texte purgé après l'audit, aucune écriture disque, bouton « Effacer la session » |
+| Import en mémoire (pdf, docx, txt, md) | `core/security.py`, `app.py` |
+| Vérification stricte des uploads | `security.verify_upload` |
+| Défense contre les injections de prompt | `security.scan_injection / sanitize`, prompts |
+| Pseudonymisation PII avant tout appel externe | `core/pii.py` |
+| Multi-fournisseurs + réessais | `core/llm.py`, `core/config.py` |
+| Mode Démo hors ligne | `core/demo.py` |
+| Classification du type de document | `core/doctype.py` |
+| Extraction JSON avec extraits exacts | `pipeline.extract` |
+| Grille + few-shot | `data/checklist.yaml`, `pipeline.build_eval_prompt` |
+| Boucle d'auto-correction des citations | `pipeline.evaluate_one`, `lawindex.search_passages` |
+| Vérification déterministe des citations | `pipeline.verify` |
+| Journal horodaté + rappel live | `core/journal.py`, onglet Raisonnement |
+| Contrôle humain brouillon → validé + empreinte SHA-256 | `core/workflow.py` |
+| Exports MD, HTML, JSON, DOCX, PDF après validation | `core/export.py` |
+| Évaluation sur samples ou dataset | `tools/evaluate.py` |
 
-## Limites à connaître / à faire
-- `data/law_index.json` est une transcription du PDF scanné : à relire mot à mot (les citations sont vérifiées contre ce fichier).
-- `data/checklist.yaml` doit être validé par un juriste (surtout C02 base légale, C04 données sensibles, C05 minimisation).
-- Textes réglementaires non fournis (référentiel de l'Autorité, décret, durées maximales) : l'agent doit répondre « à confronter », jamais inventer.
-- Détection d'injection : couche de défense, pas une garantie. Elle est complétée par la vérification des citations et la validation humaine.
-- Le texte du document est envoyé à l'API du modèle pour analyse : à mentionner aux utilisateurs.
+## Architecture en une phrase (pour le jury)
+
+Le document n'est jamais écrit sur disque. Il est contrôlé, éventuellement pseudonymisé, puis lu critère par critère. Toute citation est recopiée puis vérifiée contre le texte source ; si elle est fausse, l'agent consulte l'index de la loi et se corrige (1 à 2 essais) avant de basculer en « indéterminé ». Un humain nommé valide le brouillon ; l'empreinte SHA-256 verrouille le rapport ; les exports restent fermés jusque-là.
+
+## Documentation
+
+Guide détaillé : [`docs/GUIDE_PRISE_EN_MAIN.md`](docs/GUIDE_PRISE_EN_MAIN.md)
+
+## Limites à connaître
+
+- `data/law_index.json` est une transcription du PDF scanné : à relire mot à mot.
+- `data/checklist.yaml` doit être validé par un juriste (surtout C02, C04, C05).
+- Les textes réglementaires (référentiel de l'Autorité, durées maximales, délais) ne sont pas fournis : l'agent doit répondre « à confronter ».
+- La détection d'injection et la pseudonymisation sont des couches de défense, pas des garanties absolues.
+- En Mode Démo, les verdicts sont heuristiques : ils servent la démonstration, pas un avis juridique.
 - PDF scannés : OCR à faire avant import.
-- Les statuts attendus de `samples/expected.json` sont à faire valider avant de présenter des chiffres de performance.
+- Les statuts attendus de `samples/expected.json` restent à faire valider avant de présenter des chiffres de performance.

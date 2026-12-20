@@ -1,0 +1,21 @@
+# Environnement Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.env.*
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Outils / OS
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# Jeux de données volumineux éventuellement déposés localement (le manifeste reste versionné)
+dataset/*.pdf
+dataset/*.docx

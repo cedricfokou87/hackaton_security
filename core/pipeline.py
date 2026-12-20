@@ -1,9 +1,12 @@
-"""Pipeline d'audit : upload -> ingestion -> injections -> type -> extraction -> évaluation -> vérification -> score/métriques.
+"""Pipeline d'audit : upload -> ingestion -> injections -> PII -> type -> extraction -> évaluation -> vérification -> score.
 
 Garde-fous centraux :
   * toute citation (document ou loi) est vérifiée PAR CODE contre le texte source ; sinon elle est rejetée ;
+  * si la vérification échoue, l'agent lance une boucle d'auto-correction bornée (1 à 2 essais) :
+    il lit l'erreur, interroge law_index.json, puis retente une citation ancrée ; sinon « indéterminé » ;
   * un verdict sans preuve vérifiée est dégradé en « indéterminé » et signalé « source non prouvée » ;
-  * le texte du document n'est jamais écrit sur disque et est purgé de la mémoire à la fin de l'audit.
+  * le texte du document n'est jamais écrit sur disque et est purgé de la mémoire à la fin de l'audit ;
+  * les données personnelles peuvent être pseudonymisées avant tout envoi à un modèle externe.
 """
 import hashlib
 import json
@@ -15,9 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import yaml
 
-from . import config, doctype, llm, security
+from . import config, doctype, llm, pii, security
 from .journal import Journal, now
-from .lawindex import ARTICLES, LAW_NAME, get as get_article, quote_in
+from .lawindex import ARTICLES, LAW_NAME, get as get_article, passages_for_articles, quote_in, search_passages
 
 CHECKLIST = yaml.safe_load((config.ROOT / "data" / "checklist.yaml").read_text(encoding="utf-8"))
 FIELDS = CHECKLIST["fields"]
@@ -33,6 +36,7 @@ class AuditRun:
         self.filename = filename
         self.doc_sha = None
         self.doc_text = None  # mémoire uniquement, purgé en fin d'audit
+        self.llm_text = None  # texte éventuellement pseudonymisé, envoyé au modèle
         self.upload = None
         self.security = {"signals": [], "risk": "aucun", "sanitize": {}, "llm_flags": []}
         self.doctype = None
@@ -45,6 +49,11 @@ class AuditRun:
         self.metrics = {}
         self.score = {}
         self.workflow = {"status": "brouillon", "validated_by": None, "validated_at": None, "report_fingerprint": None, "history": []}
+        self.provider = config.detect_provider()
+        self.model = config.current_model(self.provider)
+        self.demo = self.provider == "demo"
+        self.pii = {"enabled": False, "counts": {}, "total": 0}
+        self._pii_session = None
 
     def add_usage(self, u: dict):
         with self._usage_lock:
@@ -54,17 +63,30 @@ class AuditRun:
 
     def purge_document(self):
         self.doc_text = None
-        self.journal.add("purge", "Texte du document supprimé de la mémoire (conservation limitée à la session).")
+        self.llm_text = None
+        if self._pii_session:
+            self._pii_session.purge()
+            self._pii_session = None
+        self.journal.add("purge", "Texte du document et table de pseudonymisation supprimés de la mémoire (conservation limitée à la session).")
 
     def to_dict(self) -> dict:
-        """Sérialisation SANS le texte du document."""
+        """Sérialisation SANS le texte du document ni la table PII."""
         return {
             "id": self.id, "created_at": self.created_at, "filename": self.filename, "doc_sha256": self.doc_sha,
-            "law": LAW_NAME, "model": config.MODEL, "prompt_version": config.PROMPT_VERSION,
+            "law": LAW_NAME, "model": self.model, "provider": self.provider, "demo": self.demo,
+            "prompt_version": config.PROMPT_VERSION, "pii": self.pii,
             "upload": self.upload, "security": self.security, "doctype": self.doctype, "extraction": self.extraction,
             "findings": self.findings, "score": self.score, "metrics": self.metrics, "usage": self.usage,
             "stop_reason": self.stop_reason, "workflow": self.workflow, "journal": self.journal.to_list(),
         }
+
+
+def _call(run: AuditRun, system: str, user: str, tool: dict, max_tokens: int = 4000):
+    """Appel modèle compatible avec les faux LLM de test (signature historique)."""
+    try:
+        return llm.call_tool(system, user, tool, max_tokens=max_tokens, journal=run.journal)
+    except TypeError:
+        return llm.call_tool(system, user, tool, max_tokens=max_tokens)
 
 
 # =========================================================================== extraction
@@ -75,7 +97,8 @@ Pour chaque champ demandé :
 - present : true seulement si le document contient une information réelle sur ce champ ;
 - value : résumé fidèle en une ou deux phrases, sans rien ajouter qui ne soit dans le document ;
 - evidence : 1 à 3 extraits COPIÉS MOT POUR MOT du document (8 à 40 mots), liste vide si absent.
-N'invente rien, ne déduis pas ce qui n'est pas écrit, n'utilise aucune connaissance juridique à cette étape."""
+N'invente rien, ne déduis pas ce qui n'est pas écrit, n'utilise aucune connaissance juridique à cette étape.
+Si le document contient des jetons de pseudonymisation (ex. ⟦EMAIL_1⟧), recopie-les tels quels."""
 
 
 def extraction_tool() -> dict:
@@ -90,7 +113,7 @@ def extraction_tool() -> dict:
 
 def extract(run: AuditRun, doc: str, doc_label: str) -> dict:
     t0 = time.time()
-    data, usage = llm.call_tool(EXTRACT_SYSTEM, f"Type de document : {doc_label}\n<document>\n{doc}\n</document>", extraction_tool(), max_tokens=6000)
+    data, usage = _call(run, EXTRACT_SYSTEM, f"Type de document : {doc_label}\n<document>\n{doc}\n</document>", extraction_tool(), max_tokens=6000)
     run.add_usage(usage)
     kept = dropped = 0
     out = {}
@@ -106,9 +129,11 @@ def extract(run: AuditRun, doc: str, doc_label: str) -> dict:
     run.security["llm_flags"] = flags
     run.journal.add("extraction", f"{sum(v['present'] for v in out.values())}/{len(FIELDS)} champs trouvés ; "
                     f"{kept} extraits vérifiés, {dropped} rejetés (introuvables dans le document).",
-                    resources={"model": config.MODEL, "fields": list(FIELDS), "prompt_version": config.PROMPT_VERSION,
+                    resources={"model": run.model, "provider": run.provider, "fields": list(FIELDS),
+                               "prompt_version": config.PROMPT_VERSION,
                                "unverified_fields": [k for k, v in out.items() if v["unverified"]]},
-                    duration_ms=int((time.time() - t0) * 1000))
+                    duration_ms=int((time.time() - t0) * 1000),
+                    title="Extraction JSON des champs")
     if flags:
         run.journal.add("securite", f"Le modèle a signalé {len(flags)} instruction(s) injectée(s) dans le document.", status="alerte")
     return out
@@ -130,6 +155,7 @@ RÈGLES STRICTES
 6. Si le critère est une 'bonne_pratique', écris-le dans la justification (non contraignant selon le texte).
 7. La correction proposée est du texte directement insérable dans le document (formulation concrète). Vide si 'conforme' ou 'non_applicable'.
 8. Si tu ne peux pas PROUVER un point avec une source, dis-le explicitement dans la justification et préfère 'indetermine' à un verdict tranché.
+9. Si le document contient des jetons de pseudonymisation (⟦EMAIL_1⟧, ⟦TEL_1⟧...), recopie-les tels quels dans les citations.
 Réponds en français."""
 
 
@@ -148,19 +174,70 @@ def eval_tool() -> dict:
         }, "required": ["status", "justification", "doc_quotes", "law_citations", "correction"]}}
 
 
+def _few_shot_block(c: dict) -> str:
+    ok = c.get("exemples_conforme") or []
+    ko = c.get("exemples_ecart") or []
+    if not ok and not ko:
+        return ""
+    lines = ["", "EXEMPLES DE CALIBRAGE (ne pas recopier s'ils ne figurent pas dans le document) :"]
+    for ex in ok:
+        lines.append(f"- Exemple CONFORME : {ex}")
+    for ex in ko:
+        lines.append(f"- Exemple ÉCART : {ex}")
+    return "\n".join(lines)
+
+
 def build_eval_prompt(c: dict, doc: str, extraction: dict, doc_label: str) -> str:
     arts = "\n".join(f"Article {a} : {ARTICLES[a]['texte']}" for a in c["articles"] if a in ARTICLES)
     ex = {k: {"present": extraction[k]["present"], "value": extraction[k]["value"]} for k in c["fields"]}
     items = ("\nÉléments à vérifier un par un (liste fermée de la loi) :\n- " + "\n- ".join(c["checklist_items"])) if c.get("checklist_items") else ""
+    shots = _few_shot_block(c)
     return f"""CRITÈRE {c['id']} : {c['label']}
 Nature : {c['nature']} | Applicabilité : {c['applicability']} | Type de document : {doc_label}
-Consigne : {c['guidance']}{items}
+Consigne : {c['guidance']}{items}{shots}
 
 ARTICLES DE LOI APPLICABLES (seuls articles citables)
 {arts}
 
 PRÉ-EXTRACTION (indicative, à recouper avec le document)
 {json.dumps(ex, ensure_ascii=False, indent=1)}
+
+<document>
+{doc}
+</document>"""
+
+
+def build_correction_prompt(c: dict, doc: str, finding: dict, passages: list[dict], attempt: int) -> str:
+    """Consigne d'auto-correction : erreurs du vérificateur + passages exacts de la loi."""
+    issues = "\n".join(f"- {i}" for i in finding.get("verification_issues") or [])
+    rejected = finding.get("rejected_citations") or {}
+    arts = "\n".join(
+        f"Article {p['article']} ({p['theme']}) — passage exact : « {p['passage']} »\nTexte intégral : {p['texte']}"
+        for p in passages
+    )
+    return f"""AUTO-CORRECTION (tentative {attempt}/{config.MAX_CORRECTION_RETRIES})
+CRITÈRE {c['id']} : {c['label']}
+Le vérificateur PAR CODE a rejeté des preuves. Tu dois produire un nouveau constat dont les citations sont ancrées.
+
+ERREURS DE VÉRIFICATION
+{issues or "- (non précisé)"}
+
+CITATIONS REJETÉES
+Document : {json.dumps(rejected.get("doc") or [], ensure_ascii=False)}
+Loi : {json.dumps(rejected.get("law") or [], ensure_ascii=False)}
+
+OUTIL search_law — passages exacts issus de law_index.json (seuls articles citables)
+{arts}
+
+CONSIGNES
+- Recopie MOT POUR MOT un extrait de 8 à 40 mots réellement présent dans l'article.
+- Recopie MOT POUR MOT un extrait réellement présent dans le document, sauf si le statut est information_manquante.
+- N'invente aucun article. Si tu ne peux pas ancrer le verdict, choisis 'indetermine'.
+- Conserve un jugement prudent et sourcé.
+
+CONSTAT PRÉCÉDENT (à corriger, pas à recopier aveuglément)
+statut={finding.get("status_proposed_by_model") or finding.get("status")}
+justification={finding.get("justification")}
 
 <document>
 {doc}
@@ -197,7 +274,10 @@ def verify(r: dict, c: dict, doc: str) -> dict:
     r["citations_stats"] = {"doc_proposed": prop_doc, "doc_ok": len(good_doc), "law_proposed": prop_law, "law_ok": len(good_law)}
 
     s = r.get("status")
-    r["status_proposed_by_model"] = s
+    if "status_proposed_by_model" not in r:
+        r["status_proposed_by_model"] = s
+    # On repart du statut proposé à chaque vérification (une auto-correction peut rétablir un verdict)
+    r["status"] = s
     if s in ("conforme", "ecart") and not good_doc:
         issues.append("Source non prouvée : aucun passage du document n'étaye ce verdict")
         r["status"] = "indetermine"
@@ -223,43 +303,129 @@ def _base_finding(c: dict) -> dict:
             "human": _empty_human()}
 
 
+def _needs_correction(f: dict) -> bool:
+    return bool(f.get("verification_issues"))
+
+
+def _apply_model_output(f: dict, out: dict):
+    keep_first = f.get("status_proposed_by_model")
+    f.update(out)
+    f.setdefault("elements_manquants", [])
+    f.setdefault("correction", "")
+    if keep_first:
+        f["status_proposed_by_model"] = keep_first
+    else:
+        f["status_proposed_by_model"] = out.get("status")
+
+
 def evaluate_one(run: AuditRun, c: dict, doc: str, doc_type: str, doc_label: str) -> dict:
     f = _base_finding(c)
     if c.get("only_types") and doc_type not in c["only_types"]:
         f.update(status="non_applicable", justification=f"Critère propre aux documents de type : {', '.join(doctype.TYPES[t] for t in c['only_types'])}.",
                  doc_quotes=[], law_citations=[], correction="", elements_manquants=[], verification_issues=[], proof_ok=True,
-                 citations_stats={"doc_proposed": 0, "doc_ok": 0, "law_proposed": 0, "law_ok": 0}, deterministic=True)
+                 citations_stats={"doc_proposed": 0, "doc_ok": 0, "law_proposed": 0, "law_ok": 0}, deterministic=True,
+                 correction_attempts=0, self_corrected=False)
         run.journal.add("evaluation", f"{c['id']} {c['label']} : non applicable (règle déterministe, type de document).",
-                        resources={"criterion": c["id"], "articles": f["articles_provided"], "llm": False})
+                        resources={"criterion": c["id"], "articles": f["articles_provided"], "llm": False},
+                        title=f"{c['id']} — non applicable")
         f["niveau"] = "aucun"
         return f
     prompt = build_eval_prompt(c, doc, run.extraction, doc_label)
     sha = hashlib.sha256(prompt.encode()).hexdigest()[:12]
     t0 = time.time()
     try:
-        out, usage = llm.call_tool(EVAL_SYSTEM, prompt, eval_tool())
+        out, usage = _call(run, EVAL_SYSTEM, prompt, eval_tool())
         run.add_usage(usage)
     except Exception as e:  # erreur technique : jamais de verdict inventé
         f.update(status="indetermine", justification=f"Erreur technique lors de l'évaluation : {e}", doc_quotes=[], law_citations=[],
                  correction="", elements_manquants=[], verification_issues=["Erreur technique"], proof_ok=False,
-                 citations_stats={"doc_proposed": 0, "doc_ok": 0, "law_proposed": 0, "law_ok": 0}, niveau="à qualifier")
+                 citations_stats={"doc_proposed": 0, "doc_ok": 0, "law_proposed": 0, "law_ok": 0}, niveau="à qualifier",
+                 correction_attempts=0, self_corrected=False)
         run.journal.add("evaluation", f"{c['id']} : ERREUR {e}", status="erreur", resources={"criterion": c["id"]})
         return f
-    f.update(out)
-    f.setdefault("elements_manquants", [])
-    f.setdefault("correction", "")
+    _apply_model_output(f, out)
     f["prompt_sha"] = sha
     verify(f, c, doc)
-    inj = out.get("injection_signalee", "")
+    run.journal.add("verification", f"{c['id']} : vérification des citations — "
+                    f"{f['citations_stats']['doc_ok']}/{f['citations_stats']['doc_proposed']} document, "
+                    f"{f['citations_stats']['law_ok']}/{f['citations_stats']['law_proposed']} loi.",
+                    status="alerte" if f["verification_issues"] else "ok",
+                    kind="verification",
+                    title=f"{c['id']} — vérification des citations",
+                    resources={"criterion": c["id"], "issues": f["verification_issues"], "citations": f["citations_stats"]})
+
+    attempts = 0
+    history = []
+    while _needs_correction(f) and attempts < config.MAX_CORRECTION_RETRIES:
+        attempts += 1
+        t_search = time.time()
+        passages = passages_for_articles(c["articles"])
+        # Recherche complémentaire si une citation rejetée mentionne un thème
+        extra = []
+        for bad in (f.get("rejected_citations") or {}).get("law") or []:
+            extra.extend(search_passages(str(bad.get("article") or ""), articles=c["articles"], limit=3))
+        run.journal.add(
+            "recherche",
+            f"{c['id']} : consultation de law_index.json — {len(passages)} article(s) lu(s) pour auto-correction.",
+            kind="recherche",
+            title=f"{c['id']} — recherche dans la loi",
+            resources={"criterion": c["id"], "articles": [p["article"] for p in passages],
+                       "passages": [{"article": p["article"], "passage": p["passage"]} for p in passages],
+                       "outil": "search_law"},
+            duration_ms=int((time.time() - t_search) * 1000),
+        )
+        corr_prompt = build_correction_prompt(c, doc, f, passages, attempts)
+        t_retry = time.time()
+        try:
+            out2, usage2 = _call(run, EVAL_SYSTEM, corr_prompt, eval_tool())
+            run.add_usage(usage2)
+        except Exception as e:
+            run.journal.add("correction", f"{c['id']} : échec de l'auto-correction ({e}).", status="erreur",
+                            kind="correction", title=f"{c['id']} — auto-correction",
+                            duration_ms=int((time.time() - t_retry) * 1000))
+            break
+        history.append({"attempt": attempts, "issues_before": list(f.get("verification_issues") or []),
+                        "status_before": f.get("status")})
+        _apply_model_output(f, out2)
+        verify(f, c, doc)
+        run.journal.add(
+            "correction",
+            f"{c['id']} : auto-correction {attempts}/{config.MAX_CORRECTION_RETRIES} — "
+            + ("citations désormais vérifiées." if f.get("proof_ok") else "des erreurs subsistent."),
+            status="ok" if f.get("proof_ok") else "alerte",
+            kind="correction",
+            title=f"{c['id']} — auto-correction {attempts}",
+            resources={"criterion": c["id"], "tentative": attempts, "issues": f.get("verification_issues"),
+                       "statut": f.get("status")},
+            duration_ms=int((time.time() - t_retry) * 1000),
+        )
+
+    if _needs_correction(f) and f.get("status") not in ("indetermine", "non_applicable"):
+        # Repli : on ne conserve un verdict tranché que s'il reste prouvé
+        if f["status"] in ("conforme", "ecart") and (not f.get("doc_quotes") or not f.get("law_citations")):
+            f["status"] = "indetermine"
+        elif f["status"] == "information_manquante" and not f.get("law_citations"):
+            f["status"] = "indetermine"
+
+    inj = (out.get("injection_signalee") if isinstance(out, dict) else "") or ""
     if inj and quote_in(inj, doc):
         run.security["llm_flags"].append(inj)
+    f["correction_attempts"] = attempts
+    f["self_corrected"] = bool(attempts and f.get("proof_ok"))
+    f["correction_history"] = history
     f["niveau"] = level_for(f, f["status"])
-    changed = f"(modèle : {f['status_proposed_by_model']} -> dégradé)" if f["status"] != f["status_proposed_by_model"] else ""
+    changed = ""
+    if f["status"] != f["status_proposed_by_model"]:
+        changed = f"(modèle : {f['status_proposed_by_model']} -> {f['status']})"
+    elif f.get("self_corrected"):
+        changed = "(auto-correction réussie)"
     run.journal.add("evaluation", f"{c['id']} {c['label']} : {config.STATUS_LABEL[f['status']]} {changed}".strip(),
                     status="alerte" if f["verification_issues"] else "ok",
                     resources={"criterion": c["id"], "articles": f["articles_provided"], "fields": c["fields"], "prompt_sha": sha,
-                               "model": config.MODEL, "citations": f["citations_stats"], "issues": f["verification_issues"]},
-                    duration_ms=int((time.time() - t0) * 1000))
+                               "model": run.model, "provider": run.provider, "citations": f["citations_stats"],
+                               "issues": f["verification_issues"], "tentatives_correction": attempts},
+                    duration_ms=int((time.time() - t0) * 1000),
+                    title=f"{c['id']} — {c['label']}")
     return f
 
 
@@ -331,12 +497,16 @@ def compute_metrics(run: AuditRun) -> dict:
         "evaluation": {"criteres_total": len(F), "evalues_par_modele": sum(not f.get("deterministic") for f in F),
                        "statuts_finaux": by_status,
                        "verdicts_degrades_par_verificateur": sum(f.get("status_proposed_by_model") not in (None, f["status"]) for f in F),
+                       "auto_corrections": sum(1 for f in F if f.get("correction_attempts")),
+                       "auto_corrections_reussies": sum(1 for f in F if f.get("self_corrected")),
                        "citations_proposees": prop, "citations_verifiees": ok,
                        "taux_citations_verifiees": round(ok / prop, 3) if prop else None,
                        "constats_necessitant_attention_humaine": sum(not f.get("proof_ok", True) or f["status"] in ("ecart", "indetermine", "information_manquante") for f in F)},
         "securite": {"signaux_injection": len(run.security["signals"]), "risque": run.security["risk"],
                      "signalements_modele": len(run.security["llm_flags"])},
-        "performance": {"duree_par_etape_ms": steps, "duree_totale_ms": sum(steps.values()), **run.usage},
+        "pii": run.pii,
+        "performance": {"duree_par_etape_ms": steps, "duree_totale_ms": sum(steps.values()), **run.usage,
+                        "fournisseur": run.provider, "modele": run.model, "demo": run.demo},
         "humain": {"constats_revus": len(hum), "acceptes": hum.count("accepte"), "modifies": hum.count("modifie"), "rejetes": hum.count("rejete"),
                    "taux_revue": round(len(hum) / len(F), 3) if F else None},
     }
@@ -347,11 +517,25 @@ def refresh(run: AuditRun):
     run.metrics = compute_metrics(run)
 
 
+def _restore_pii(run: AuditRun):
+    """Rétablit les valeurs d'origine pour le relecteur humain, après vérification."""
+    sess = run._pii_session
+    if not sess or not sess.mapping:
+        return
+    run.extraction = sess.restore_obj(run.extraction)
+    run.findings = sess.restore_obj(run.findings)
+    run.security["llm_flags"] = sess.restore_obj(run.security.get("llm_flags") or [])
+
+
 # =========================================================================== orchestration
-def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None, progress=None) -> AuditRun:
+def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
+              progress=None, on_event=None, pii_enabled: bool | None = None) -> AuditRun:
     p = progress or (lambda *_: None)
     run = AuditRun(filename)
+    if on_event:
+        run.journal.on_event = on_event
     J = run.journal
+    use_pii = config.pii_enabled() if pii_enabled is None else bool(pii_enabled)
 
     p("Vérification de l'upload")
     t0 = time.time()
@@ -359,7 +543,7 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
     run.upload, run.doc_sha, run.filename = up, up["sha256"], up["filename"]
     J.add("upload", f"Vérification : {'acceptée' if up['ok'] else 'REFUSÉE'} ({up['size']} octets, type {up['kind']}).",
           status="ok" if up["ok"] else "refus", resources={"sha256": up["sha256"][:16], "errors": up["errors"], "warnings": up["warnings"]},
-          duration_ms=int((time.time() - t0) * 1000))
+          duration_ms=int((time.time() - t0) * 1000), title="Vérification de l'upload")
     if not up["ok"]:
         run.stop_reason = "upload_refuse"
         return run
@@ -374,7 +558,8 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
         return run
     up["pages"], up["chars"] = meta["pages"], len(text)
     J.add("ingestion", f"Texte extrait en mémoire : {len(text)} caractères" + (f", {meta['pages']} pages." if meta["pages"] else "."),
-          resources={"stockage": "mémoire uniquement (aucune écriture disque)"}, duration_ms=int((time.time() - t0) * 1000))
+          resources={"stockage": "mémoire uniquement (aucune écriture disque)"}, duration_ms=int((time.time() - t0) * 1000),
+          title="Lecture du document en mémoire")
 
     p("Détection d'injections de prompt")
     t0 = time.time()
@@ -385,23 +570,47 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
     J.add("securite", f"Analyse d'injection : risque {scan['risk']}, {len(scan['signals'])} signal(aux) ; nettoyage : "
           f"{san['invisible_removed']} invisibles, {san['control_removed']} contrôles, {san['tags_defused']} balises désarmées.",
           status="alerte" if scan["signals"] else "ok", resources={"signaux": [s["id"] for s in scan["signals"]]},
-          duration_ms=int((time.time() - t0) * 1000))
+          duration_ms=int((time.time() - t0) * 1000), title="Détection d'injections de prompt")
     if scan["risk"] == "élevé" and not accept_suspect:
         run.stop_reason = "injection_suspecte"
         J.add("securite", "Analyse suspendue : l'utilisateur doit confirmer explicitement pour continuer.", status="refus")
         run.purge_document()
         return run
 
+    # Pseudonymisation avant tout envoi à un modèle externe (le Mode Démo n'envoie rien, mais on masque quand même
+    # pour que le jury voie la même chaîne de traitement).
+    p("Pseudonymisation des données personnelles")
+    t0 = time.time()
+    llm_text = text
+    run.pii = {"enabled": use_pii, "counts": {}, "total": 0}
+    if use_pii:
+        sess = pii.PiiSession()
+        masked = sess.mask(text)
+        run._pii_session = sess
+        llm_text = masked.text
+        run.pii = {"enabled": True, "counts": masked.counts, "total": masked.total}
+        J.add("pii", f"Pseudonymisation : {masked.total} occurrence(s) masquée(s) "
+              f"(e-mails {masked.counts.get('email', 0)}, téléphones {masked.counts.get('telephone', 0)}, "
+              f"noms {masked.counts.get('nom', 0)}, identifiants {masked.counts.get('identifiant', 0)}, "
+              f"cartes {masked.counts.get('carte', 0)}). Aucune valeur brute n'est journalisée.",
+              resources={"compteurs": masked.counts, "table": "mémoire de session uniquement"},
+              duration_ms=int((time.time() - t0) * 1000), title="Pseudonymisation des données personnelles")
+    else:
+        J.add("pii", "Pseudonymisation désactivée par l'utilisateur : le texte sanitisé est transmis tel quel au modèle.",
+              status="alerte", duration_ms=int((time.time() - t0) * 1000), title="Pseudonymisation désactivée")
+    run.llm_text = llm_text
+
     try:
         p("Identification du type de document")
         t0 = time.time()
         if forced_type:
-            run.doctype = {"type": forced_type, "confidence": 1.0, "rationale": "Type imposé par l'utilisateur.", "method": "manuel", "heuristic": doctype.heuristic(text)}
+            run.doctype = {"type": forced_type, "confidence": 1.0, "rationale": "Type imposé par l'utilisateur.", "method": "manuel", "heuristic": doctype.heuristic(llm_text)}
         else:
-            run.doctype, u = doctype.classify(text)
+            run.doctype, u = doctype.classify(llm_text)
             run.add_usage(u)
         J.add("type_document", f"Type : {doctype.TYPES[run.doctype['type']]} (confiance {run.doctype['confidence']:.2f}). {run.doctype['rationale']}",
-              resources={"methode": run.doctype["method"], "model": config.MODEL}, duration_ms=int((time.time() - t0) * 1000))
+              resources={"methode": run.doctype["method"], "model": run.model, "provider": run.provider},
+              duration_ms=int((time.time() - t0) * 1000), title="Classification du document")
         if run.doctype["type"] == "autre" or run.doctype["confidence"] < 0.5:
             run.stop_reason = "hors_perimetre"
             J.add("type_document", "Document hors périmètre ou type incertain : audit non lancé (choisir le type manuellement).", status="refus")
@@ -410,11 +619,15 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
         label = doctype.TYPES[run.doctype["type"]]
 
         p("Extraction des données")
-        run.extraction = extract(run, text, label)
+        run.extraction = extract(run, llm_text, label)
 
         p("Évaluation critère par critère")
-        with ThreadPoolExecutor(max_workers=6) as ex:
-            run.findings = list(ex.map(lambda c: evaluate_one(run, c, text, run.doctype["type"], label), CRITERIA))
+        # En présence d'un rappel live (interface), on évalue séquentiellement pour diffuser le raisonnement.
+        if on_event:
+            run.findings = [evaluate_one(run, c, llm_text, run.doctype["type"], label) for c in CRITERIA]
+        else:
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                run.findings = list(ex.map(lambda c: evaluate_one(run, c, llm_text, run.doctype["type"], label), CRITERIA))
     except Exception as e:
         J.add("erreur", f"Arrêt sur erreur : {e}", status="erreur")
         run.stop_reason = "erreur_modele"
@@ -422,10 +635,14 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
         run.purge_document()
         return run
 
+    # Restauration pour le relecteur : la vérification a déjà eu lieu sur le texte pseudonymisé
+    _restore_pii(run)
+
     p("Score et métriques")
     refresh(run)
     J.add("score", f"Score de conformité : {run.score['score']} (min {run.score['min']}, max {run.score['max']}) ; "
-          f"{run.score['undecided']} constat(s) indéterminé(s).", resources={"methode": "pondéré par gravité"})
+          f"{run.score['undecided']} constat(s) indéterminé(s).", resources={"methode": "pondéré par gravité"},
+          title="Score et métriques")
     J.add("etat", "Rapport à l'état BROUILLON : en attente de contrôle et de validation humaine.")
     run.purge_document()
     refresh(run)

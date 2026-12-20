@@ -51,6 +51,12 @@ criteria:
       Ce texte ne liste PAS « intérêt légitime » ni « exécution du contrat » comme bases. Si le document invoque une
       base de ce type, signale-le comme écart potentiel ET marque la question comme ambiguë (statut "indetermine"
       si la lecture de la loi est discutable). Ne raisonne pas par analogie avec le RGPD.
+    exemples_conforme:
+      - "Base légale : consentement préalable, libre, éclairé, spécifique et univoque, recueilli par une case non pré-cochée, distincte des CGU."
+      - "Le traitement repose sur une obligation légale à laquelle l'établissement est soumis (art. 9 al. 2), citée précisément."
+    exemples_ecart:
+      - "Base légale : intérêt légitime de l'école. Cette base n'est pas listée par la loi n° 2024/017."
+      - "En poursuivant votre navigation, vous acceptez le traitement de vos données. Ce n'est ni libre, ni spécifique, ni univoque."
 
   - id: C03
     label: Données de mineurs
@@ -71,6 +77,11 @@ criteria:
     severity: critique
     fields: [donnees_sensibles, base_legale, autorisation]
     guidance: "Non applicable si aucune donnée sensible n'est traitée. L'art. 48 al. 1 formule une interdiction dont la portée est ambiguë (ex. « biométrie en matière de santé ») : en cas de doute sur la portée, statut 'indetermine'. L'art. 66 exige le consentement exprès."
+    exemples_conforme:
+      - "Les données de santé ne sont collectées qu'avec le consentement exprès du représentant légal, pour le seul suivi médical de l'élève, et après autorisation lorsque le texte l'exige."
+    exemples_ecart:
+      - "Données collectées : religion de l'élève, état de santé. Aucun consentement exprès ni autorisation n'est mentionné."
+      - "Nous utilisons la reconnaissance faciale pour le contrôle d'accès. La biométrie en matière de santé rend la portée de l'art. 48 discutable : indiquer l'ambiguïté."
 
   - id: C05
     label: Minimisation des données
@@ -81,6 +92,11 @@ criteria:
     severity: moyenne
     fields: [categories_donnees, finalites]
     guidance: "Le texte n'énonce pas la minimisation comme principe général (seulement art. 18 pour les mineurs et art. 36 al. 2 pour l'interconnexion). Présente ce critère comme une BONNE PRATIQUE et dis-le dans la justification. Cherche des données collectées qui ne sont pas justifiées par les finalités."
+    exemples_conforme:
+      - "Données collectées : nom, prénom, classe, coordonnées des parents. Finalité : gestion de la scolarité. Chaque donnée sert la finalité."
+    exemples_ecart:
+      - "Données collectées : religion, profession des parents, état de santé, alors que la finalité affichée est la communication avec les familles."
+      - "Formulaire d'inscription exigeant le numéro de carte bancaire pour une simple demande de brochure."
 
   - id: C06
     label: Durée de conservation
@@ -91,6 +107,11 @@ criteria:
     severity: haute
     fields: [duree_conservation, finalites]
     guidance: "Vérifie qu'une durée précise (ou critère précis) est indiquée, qu'elle est proportionnée à la finalité et qu'elle est communiquée aux personnes (art. 21). N'invente JAMAIS une durée maximale légale : les durées maximales sont fixées par le référentiel de l'Autorité (art. 28), non fourni. Termes comme « aussi longtemps que nécessaire » sans précision = écart."
+    exemples_conforme:
+      - "Durée de conservation : 3 ans après la fin de la scolarité, puis suppression ou archivage conformément aux textes applicables."
+    exemples_ecart:
+      - "Durée de conservation : aussi longtemps que nécessaire."
+      - "Nous conservons vos données tant que votre compte est actif, sans autre précision, et sans indiquer le sort des données ensuite."
 
   - id: C07
     label: Information des personnes à la collecte
@@ -121,6 +142,11 @@ criteria:
     severity: haute
     fields: [droits]
     guidance: "Vérifie que les droits sont mentionnés ET qu'un moyen concret de les exercer est prévu (contact, procédure). Les délais de réponse sont fixés par voie réglementaire (art. 47) : ne pas inventer de délai légal."
+    exemples_conforme:
+      - "Vous pouvez exercer vos droits d'accès, de rectification, d'effacement, d'opposition, de limitation et de portabilité en écrivant à dpo@exemple.cm, en justifiant de votre identité."
+    exemples_ecart:
+      - "Droits : les parents peuvent nous contacter pour toute question. Aucun droit n'est nommé, aucune procédure n'est décrite."
+      - "Pour toute demande, voir notre site. Les droits d'accès, d'opposition et d'effacement ne sont pas mentionnés."
 
   - id: C09
     label: Sécurité et confidentialité
@@ -151,6 +177,12 @@ criteria:
     severity: critique
     fields: [transfert_etranger, autorisation, sous_traitant]
     guidance: "Attention aux transferts implicites : hébergement cloud, outils SaaS, sous-traitants situés hors du Cameroun. Autorisation préalable de l'Autorité obligatoire (art. 32 al. 1). Non applicable seulement si le document exclut clairement tout transfert ou si rien ne l'évoque (dans ce cas 'information_manquante' si un outil cloud est cité)."
+    exemples_conforme:
+      - "Les données sont hébergées au Cameroun. Aucun transfert vers un État étranger n'est effectué."
+      - "Tout transfert vers l'Europe est subordonné à l'autorisation préalable de l'Autorité (n° et date indiqués)."
+    exemples_ecart:
+      - "Hébergement : plateforme cloud hébergée en Europe, sans mention d'autorisation de l'Autorité."
+      - "Nous utilisons un outil SaaS américain pour la relation client, sans information sur le transfert ni autorisation."
 
   - id: C12
     label: Autorisation préalable de l'Autorité

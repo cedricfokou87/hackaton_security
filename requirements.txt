@@ -1,4 +1,6 @@
 anthropic
+openai
+httpx
 streamlit>=1.50
 pandas
 pyyaml

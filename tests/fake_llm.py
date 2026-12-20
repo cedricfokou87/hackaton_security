@@ -12,7 +12,7 @@ LAWQ = {"13": "ne peuvent être conservées qu'en vue de répondre spécifiqueme
 calls = []
 
 
-def call_tool(system, user, tool, max_tokens=4000):
+def call_tool(system, user, tool, max_tokens=4000, journal=None, **_kwargs):
     calls.append(tool["name"])
     u = {"input_tokens": 100, "output_tokens": 50}
     doc = user.split("<document>")[1].split("</document>")[0] if "<document>" in user else ""

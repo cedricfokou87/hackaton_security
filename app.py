@@ -4,6 +4,7 @@ Lancer :  streamlit run app.py
 Confidentialité : le document n'est jamais écrit sur disque, son texte est purgé de la mémoire dès la fin de l'audit,
 et tout (constats, journal) disparaît à la fermeture de la session ou au clic sur « Effacer la session ».
 """
+import html
 import json
 import os
 
@@ -13,11 +14,47 @@ import streamlit as st
 from core import config, doctype, export, lawindex, pipeline, workflow
 from core.pipeline import final_view
 
-st.set_page_config(page_title="Agent de conformité — Loi 2024/017", page_icon="⚖️", layout="wide")
+st.set_page_config(page_title="Conformité 2024/017 — Agent d'audit", page_icon="⚖️", layout="wide")
+
+# --------------------------------------------------------------------------- style SaaS
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Fraunces:opsz,wght@9..144,600&display=swap');
+html, body, [class*="css"] { font-family: "Source Sans 3", "Segoe UI", sans-serif; }
+.block-container { padding-top: 1.2rem; max-width: 1280px; }
+h1, h2, h3 { font-family: "Fraunces", Georgia, serif; letter-spacing: -0.02em; }
+.hero {
+  background: linear-gradient(135deg, #0f3d34 0%, #0f6e56 55%, #1b8a6b 100%);
+  color: #f6f4ef; border-radius: 18px; padding: 1.3rem 1.5rem 1.15rem; margin-bottom: 1rem;
+  box-shadow: 0 10px 30px rgba(15, 61, 52, 0.18);
+}
+.hero h1 { color: #fff; margin: 0 0 .35rem 0; font-size: 1.7rem; }
+.hero p { margin: 0; opacity: .92; }
+.badge {
+  display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .78rem;
+  font-weight: 700; letter-spacing: .02em; margin-right: .35rem;
+}
+.b-ok { background: #d8f3e4; color: #0f6e56; }
+.b-warn { background: #fff3cd; color: #8a6d1b; }
+.b-bad { background: #f8d7da; color: #842029; }
+.b-info { background: #e7eefc; color: #1c4b8a; }
+.b-muted { background: #eceae4; color: #444; }
+.reason-card {
+  border: 1px solid #e4e0d6; border-radius: 12px; padding: .7rem .9rem; margin: .45rem 0;
+  background: #fff;
+}
+.diff-before { background: #f8efe8; border-left: 4px solid #c46b3a; padding: .6rem .8rem; border-radius: 8px; }
+.diff-after { background: #e8f6ef; border-left: 4px solid #0f6e56; padding: .6rem .8rem; border-radius: 8px; }
+.small-muted { color: #5c675f; font-size: .88rem; }
+div[data-testid="stSidebar"] { background: #f3f0e8; }
+</style>
+""", unsafe_allow_html=True)
+
 ss = st.session_state
 ss.setdefault("run", None)
 ss.setdefault("uploader_key", 0)
 ss.setdefault("flash", None)
+ss.setdefault("live_events", [])
 
 ICON = {"critique": "🟥", "haute": "🟧", "moyenne": "🟨", "faible": "🟩", "à qualifier": "⬜", "aucun": "✅"}
 STATUS_ICON = {"conforme": "✅", "ecart": "❌", "information_manquante": "❓", "indetermine": "⚖️", "non_applicable": "➖", "rejete": "🚫"}
@@ -28,6 +65,27 @@ STOP_MSG = {
     "hors_perimetre": "Document hors périmètre ou type incertain : choisissez le type manuellement.",
     "erreur_modele": "Erreur lors de l'appel au modèle.",
 }
+STEP_LABEL = {
+    "upload": "Vérification de l'upload",
+    "ingestion": "Lecture du document en mémoire",
+    "securite": "Détection d'injections de prompt",
+    "pii": "Pseudonymisation des données personnelles",
+    "type_document": "Classification du document",
+    "extraction": "Extraction JSON",
+    "outil": "Appel d'outil / modèle",
+    "evaluation": "Évaluation critère par critère",
+    "verification": "Vérification des citations",
+    "recherche": "Consultation de la loi indexée",
+    "correction": "Auto-correction des citations",
+    "retry": "Réessai du modèle",
+    "score": "Score et métriques",
+    "purge": "Purge mémoire",
+    "etat": "État du rapport",
+    "revue_humaine": "Contrôle humain",
+    "validation": "Validation",
+    "export": "Export",
+    "erreur": "Erreur",
+}
 run = ss.run
 
 
@@ -35,16 +93,90 @@ def reset_session():
     ss.run = None
     ss.uploader_key += 1
     ss.flash = None
+    ss.live_events = []
+    config.set_runtime(provider=None, model=None, demo=None, pii=True)
+
+
+def _status_badge(status: str) -> str:
+    cls = {"ok": "b-ok", "alerte": "b-warn", "erreur": "b-bad", "refus": "b-bad"}.get(status, "b-muted")
+    return f'<span class="badge {cls}">{html.escape(status)}</span>'
+
+
+def render_reasoning(events: list[dict], expanded_live: bool = False):
+    """Panneau de raisonnement : blocs dépliables façon « étapes de réflexion »."""
+    if not events:
+        st.info("Le raisonnement de l'agent s'affichera ici pendant et après l'audit.")
+        return
+    groups: dict[str, list] = {}
+    order = []
+    for e in events:
+        key = e.get("step") or "etape"
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(e)
+    for key in order:
+        evs = groups[key]
+        last = evs[-1]
+        dur = sum(x.get("duration_ms") or 0 for x in evs)
+        title = STEP_LABEL.get(key, last.get("title") or key)
+        badge = last.get("status") or "ok"
+        label = f"{title}  ·  {badge}  ·  {dur} ms  ·  {len(evs)} événement(s)"
+        with st.expander(label, expanded=expanded_live and key in ("evaluation", "correction", "recherche")):
+            for e in evs:
+                st.markdown(
+                    f"{_status_badge(e.get('status') or 'ok')} "
+                    f"**{html.escape(e.get('title') or e.get('step') or '')}** "
+                    f"<span class='small-muted'>{html.escape(e.get('ts') or '')} · {html.escape(e.get('actor') or '')}"
+                    + (f" · {e['duration_ms']} ms" if e.get("duration_ms") else "")
+                    + "</span>",
+                    unsafe_allow_html=True,
+                )
+                st.write(e.get("detail") or "")
+                res = e.get("resources") or {}
+                if res:
+                    # N'affiche jamais de PII : le journal n'en contient déjà pas
+                    passages = res.get("passages")
+                    if passages:
+                        st.caption("Articles consultés")
+                        for p in passages:
+                            st.markdown(f"> **Art. {p.get('article')}** — {p.get('passage')}")
+                    with st.popover("Détails techniques"):
+                        st.json(res)
 
 
 # --------------------------------------------------------------------------- barre latérale
 with st.sidebar:
-    st.title("⚖️ Agent de conformité")
+    st.markdown("### ⚖️ Conformité 2024/017")
     st.caption(lawindex.LAW_NAME)
     reviewer = st.text_input("Relecteur (obligatoire pour valider)", key="reviewer", placeholder="Prénom Nom")
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        st.warning("ANTHROPIC_API_KEY absente : l'audit ne pourra pas appeler le modèle.")
-    st.caption(f"Modèle : `{config.MODEL}` · prompts {config.PROMPT_VERSION}")
+
+    st.markdown("#### Moteur d'analyse")
+    demo_default = config.detect_provider() == "demo" or not any(
+        config.provider_has_key(p) for p in ("anthropic", "openai", "gemini", "groq")
+    )
+    demo_mode = st.toggle("Mode Démo (sans clé API)", value=demo_default,
+                          help="Exécute le vrai pipeline (contrôles, PII, citations, auto-correction) sans appeler d'API.")
+    provider_ids = ["anthropic", "openai", "gemini", "groq"]
+    provider_labels = {k: config.PROVIDERS[k]["label"] for k in provider_ids}
+    if demo_mode:
+        provider = "demo"
+        model = "moteur-demo"
+        st.success("Mode Démo actif : aucune donnée n'est envoyée à un fournisseur externe.")
+    else:
+        provider = st.selectbox("Fournisseur", provider_ids, format_func=lambda k: provider_labels[k] + (
+            "" if config.provider_has_key(k) else " — clé absente"))
+        models = config.PROVIDERS[provider]["models"]
+        default_model = config.current_model(provider)
+        idx = models.index(default_model) if default_model in models else 0
+        model = st.selectbox("Modèle", models, index=idx)
+        if not config.provider_has_key(provider):
+            st.warning(f"Clé absente pour {provider_labels[provider]}. Activez le Mode Démo ou renseignez la variable d'environnement.")
+    pii_on = st.toggle("Pseudonymiser les données personnelles avant l'envoi au modèle", value=True,
+                       help="E-mails, téléphones camerounais, identifiants, cartes et noms détectables. Table en mémoire uniquement.")
+    config.set_runtime(provider=provider, model=model, demo=demo_mode, pii=pii_on)
+
+    st.caption(f"Fournisseur : `{provider}` · modèle `{model}` · prompts {config.PROMPT_VERSION}")
     if run and not run.stop_reason:
         wf = run.workflow
         st.divider()
@@ -59,10 +191,19 @@ with st.sidebar:
     st.button("🗑️ Effacer la session", on_click=reset_session, width="stretch",
               help="Supprime immédiatement document, constats et journal de la mémoire.")
     st.caption("🔒 Document jamais écrit sur disque, texte purgé après l'audit, tout est supprimé en fin de session. "
-               "Le texte est transmis au fournisseur du modèle pour l'analyse.")
+               "En Mode Démo, aucun texte n'est envoyé à une API. Sinon, le texte (éventuellement pseudonymisé) est transmis au fournisseur choisi.")
 
-tab_import, tab_find, tab_journal, tab_report, tab_law = st.tabs(
-    ["1 · Import & contrôles", "2 · Constats & validation", "3 · Journal de l'agent", "4 · Rapport & export", "5 · Loi indexée"])
+st.markdown("""
+<div class="hero">
+  <h1>Agent d'audit — loi n° 2024/017</h1>
+  <p>Analyse sourcée d'une fiche de registre, d'un formulaire ou d'une politique de confidentialité.
+  Chaque citation est vérifiée par le code. Un humain valide avant tout export.</p>
+</div>
+""", unsafe_allow_html=True)
+
+tab_import, tab_reason, tab_find, tab_journal, tab_report, tab_law = st.tabs(
+    ["1 · Import & contrôles", "2 · Raisonnement en temps réel", "3 · Constats & validation",
+     "4 · Journal & traçabilité", "5 · Rapport & export", "6 · Loi indexée"])
 
 # --------------------------------------------------------------------------- 1. import
 with tab_import:
@@ -71,21 +212,36 @@ with tab_import:
         ss.flash = None
     st.subheader("Importer un document à auditer")
     st.caption("Fiche de registre, formulaire de collecte ou politique de confidentialité — PDF (texte), DOCX, TXT, MD · 10 Mo max.")
+    st.caption("Astuce jury : sans clé API, laissez le Mode Démo activé et importez `samples/fiche_01.txt`.")
     up = st.file_uploader("Document", type=[e.strip(".") for e in sorted(config.ALLOWED_EXT)], key=f"up{ss.uploader_key}")
     c1, c2 = st.columns(2)
     type_choice = c1.selectbox("Type de document", ["Automatique"] + [f"{k} — {v}" for k, v in doctype.TYPES.items() if k != "autre"])
     accept_suspect = c2.checkbox("Analyser même si une injection de prompt est suspectée",
                                  help="Le contenu suspect sera traité comme une donnée, signalé dans le rapport et soumis au contrôle humain.")
-    if st.button("▶ Lancer l'audit", type="primary", disabled=up is None):
+    can_run = up is not None and (demo_mode or config.provider_has_key(provider))
+    if st.button("▶ Lancer l'audit", type="primary", disabled=not can_run):
         forced = None if type_choice == "Automatique" else type_choice.split(" — ")[0]
+        ss.live_events = []
+        live_box = st.empty()
+
+        def _on_event(ev):
+            ss.live_events.append(ev)
+            with live_box.container():
+                st.markdown("##### Raisonnement de l'agent en temps réel")
+                render_reasoning(ss.live_events[-12:], expanded_live=True)
+
         with st.status("Audit en cours…", expanded=True) as stt:
-            new = pipeline.run_audit(up.name, up.getvalue(), accept_suspect=accept_suspect, forced_type=forced,
-                                     progress=lambda m: stt.write(f"• {m}"))
-            stt.update(label="Audit terminé" if not new.stop_reason else "Audit interrompu", state="complete" if not new.stop_reason else "error")
+            new = pipeline.run_audit(
+                up.name, up.getvalue(), accept_suspect=accept_suspect, forced_type=forced,
+                progress=lambda m: stt.write(f"• {m}"), on_event=_on_event, pii_enabled=pii_on,
+            )
+            stt.update(label="Audit terminé" if not new.stop_reason else "Audit interrompu",
+                       state="complete" if not new.stop_reason else "error")
         ss.run = new
+        ss.live_events = new.journal.to_list()
         if not new.stop_reason:
             ss.uploader_key += 1  # vide le widget : le fichier n'est plus retenu
-            ss.flash = "Audit terminé. Rapport à l'état BROUILLON : passez à l'onglet « Constats & validation »."
+            ss.flash = "Audit terminé. Le fichier a été retiré du sélecteur : le texte n'est plus conservé. Rapport à l'état BROUILLON : passez à l'onglet « Constats & validation »."
         st.rerun()
     run = ss.run
     if run:
@@ -109,11 +265,28 @@ with tab_import:
             st.warning("Le modèle a lui-même signalé ces passages comme des tentatives de manipulation :")
             for fl in run.security["llm_flags"]:
                 st.code(fl)
+        if getattr(run, "pii", None):
+            st.markdown("#### Pseudonymisation")
+            pii = run.pii
+            if pii.get("enabled"):
+                st.write(f"{pii.get('total', 0)} occurrence(s) masquée(s) avant analyse. Compteurs : `{pii.get('counts')}`")
+            else:
+                st.warning("Pseudonymisation désactivée pour cet audit.")
         if run.doctype:
             st.markdown("#### Type de document identifié")
             st.write(f"**{doctype.TYPES[run.doctype['type']]}** — confiance {run.doctype['confidence']:.0%} ({run.doctype['method']}). {run.doctype['rationale']}")
+        st.caption(f"Moteur : {getattr(run, 'provider', '?')} · {getattr(run, 'model', '?')}"
+                   + (" · Mode Démo" if getattr(run, "demo", False) else ""))
 
-# --------------------------------------------------------------------------- 2. constats
+# --------------------------------------------------------------------------- 2. raisonnement
+with tab_reason:
+    st.subheader("Raisonnement de l'agent en temps réel")
+    st.caption("Chaque étape, outil, recherche dans la loi, réessai et auto-correction est journalisé avec horodatage, acteur et durée.")
+    run = ss.run
+    events = (run.journal.to_list() if run else ss.live_events) or []
+    render_reasoning(events, expanded_live=False)
+
+# --------------------------------------------------------------------------- 3. constats
 with tab_find:
     run = ss.run
     if not run or run.stop_reason:
@@ -144,7 +317,8 @@ with tab_find:
                 continue
             h = f["human"]
             badge = "✋" if is_todo else ("👤" if h["decision"] else "")
-            title = f"{ICON[v['niveau']]} {f['criterion_id']} · {f['label']} — {STATUS_ICON.get(v['status'], '')} {config.STATUS_LABEL[v['status']]} · gravité {v['niveau']} {badge}"
+            extra = " · auto-corrigé" if f.get("self_corrected") else ""
+            title = f"{ICON[v['niveau']]} {f['criterion_id']} · {f['label']} — {STATUS_ICON.get(v['status'], '')} {config.STATUS_LABEL[v['status']]} · gravité {v['niveau']} {badge}{extra}"
             with st.expander(title, expanded=False):
                 st.caption(("Bonne pratique (non contraignant)" if f["nature"] == "bonne_pratique" else "Exigence légale") +
                            f" · articles fournis à l'agent : {', '.join(f['articles_provided'])}")
@@ -166,11 +340,21 @@ with tab_find:
                     st.caption("Exposition aux sanctions : " + ", ".join(f"art. {s}" for s in f["sanctions"]))
                 for w in f["verification_issues"]:
                     st.warning(f"⚠ {w}")
+                if f.get("correction_attempts"):
+                    st.caption(f"Boucle d'auto-correction : {f['correction_attempts']} tentative(s)"
+                               + (" · réussie" if f.get("self_corrected") else " · repli éventuel en indéterminé"))
                 if f.get("status_proposed_by_model") and f["status_proposed_by_model"] != f["status"]:
-                    st.caption(f"Le modèle proposait « {config.STATUS_LABEL[f['status_proposed_by_model']]} » ; dégradé par le vérificateur.")
+                    st.caption(f"Le modèle proposait « {config.STATUS_LABEL[f['status_proposed_by_model']]} » ; statut retenu : « {config.STATUS_LABEL[f['status']]} ».")
                 if f.get("correction"):
-                    st.markdown("**Correction proposée par l'agent**")
-                    st.success(f["correction"])
+                    st.markdown("**Aperçu avant / après de la correction proposée**")
+                    before = (f["doc_quotes"][0] if f.get("doc_quotes") else "*(aucun passage actuel — information manquante dans le document)*")
+                    d1, d2 = st.columns(2)
+                    with d1:
+                        st.markdown("Avant — texte actuel")
+                        st.markdown(f"<div class='diff-before'>{html.escape(before)}</div>", unsafe_allow_html=True)
+                    with d2:
+                        st.markdown("Après — correction proposée")
+                        st.markdown(f"<div class='diff-after'>{html.escape(f['correction'])}</div>", unsafe_allow_html=True)
                 if h["decision"]:
                     st.caption(f"👤 Constat {h['decision']} par {h['reviewer']} le {h['reviewed_at']}" + (f" — {h['comment']}" if h["comment"] else ""))
                 if h["correction_decision"]:
@@ -184,7 +368,7 @@ with tab_find:
                     with st.form(f"form_{f['criterion_id']}"):
                         st.markdown("**Votre décision sur le constat**")
                         d1 = st.radio("Constat", ["—", "Accepter", "Modifier", "Rejeter"], horizontal=True, key=f"d1_{f['criterion_id']}", label_visibility="collapsed")
-                        ns = st.selectbox("Nouveau statut (si « Modifier »)", config.STATUSES, index=config.STATUSES.index(f["status"]), format_func=config.STATUS_LABEL.get, key=f"ns_{f['criterion_id']}")
+                        ns = st.selectbox("Nouveau statut (si « Modifier »)", config.STATUSES, index=config.STATUSES.index(f["status"]) if f["status"] in config.STATUSES else 0, format_func=config.STATUS_LABEL.get, key=f"ns_{f['criterion_id']}")
                         nj = st.text_area("Justification modifiée (si « Modifier », optionnel)", key=f"nj_{f['criterion_id']}", height=70)
                         cm = st.text_input("Commentaire / motif (obligatoire pour Modifier et Rejeter)", key=f"cm_{f['criterion_id']}")
                         d2, ct, cc = "—", "", ""
@@ -228,12 +412,12 @@ with tab_find:
                 except workflow.WorkflowError as e:
                     st.error(str(e))
 
-# --------------------------------------------------------------------------- 3. journal
+# --------------------------------------------------------------------------- 4. journal
 with tab_journal:
     run = ss.run
-    st.subheader("Journal de décision de l'agent")
+    st.subheader("Journal & traçabilité")
     st.caption("Chaque étape, les ressources utilisées (articles, champs, modèle, empreinte du prompt) et chaque décision humaine, horodatées (UTC). "
-               "L'agent n'est pas une boîte noire.")
+               "L'agent n'est pas une boîte noire. Aucune donnée personnelle brute n'est journalisée.")
     if not run:
         st.info("Le journal apparaîtra après un audit.")
     else:
@@ -252,12 +436,12 @@ with tab_journal:
             a, b, c, d = st.columns(4)
             a.metric("Extraits vérifiés", f"{(m['extraction']['taux_extraits_verifies'] or 0):.0%}")
             b.metric("Citations vérifiées", f"{(m['evaluation']['taux_citations_verifiees'] or 0):.0%}")
-            c.metric("Verdicts dégradés", m["evaluation"]["verdicts_degrades_par_verificateur"])
+            c.metric("Auto-corrections réussies", m["evaluation"].get("auto_corrections_reussies", 0))
             d.metric("Durée totale", f"{m['performance']['duree_totale_ms'] / 1000:.1f} s")
             with st.expander("Toutes les métriques"):
                 st.json(m)
 
-# --------------------------------------------------------------------------- 4. rapport
+# --------------------------------------------------------------------------- 5. rapport
 with tab_report:
     run = ss.run
     st.subheader("Rapport et export")
@@ -267,9 +451,16 @@ with tab_report:
         st.warning("🟠 Rapport à l'état BROUILLON : la génération du rapport et l'export sont bloqués jusqu'à la validation par un humain.")
         todo = workflow.pending(run)
         st.write(f"Éléments restant à traiter : **{len(todo)}**")
+        if run.score:
+            st.metric("Score provisoire (brouillon)", f"{run.score.get('score')} / 100")
     else:
         mdl = export.build_model(run)
         st.success(f"Rapport VALIDÉ par {mdl['validated_by']} le {mdl['validated_at']}")
+        s = mdl["score"]
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Score", f"{s['score']} / 100")
+        k2.metric("Niveau", str(s.get("niveau_conformite")))
+        k3.metric("Points à traiter", len(mdl["todo"]))
         cols = st.columns(len(export.FORMATS))
 
         def log_export(fmt):
@@ -282,7 +473,7 @@ with tab_report:
         with st.expander("Aperçu du rapport", expanded=True):
             st.markdown(export.to_markdown(mdl))
 
-# --------------------------------------------------------------------------- 5. loi
+# --------------------------------------------------------------------------- 6. loi
 with tab_law:
     st.subheader("Texte de la loi indexé article par article")
     st.caption(lawindex.LAW_SOURCE + " — transcription à relire mot à mot. Les citations de l'agent sont vérifiées contre ce texte.")
