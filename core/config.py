@@ -67,8 +67,10 @@ LEVEL_WEIGHT = {"critique": 4, "haute": 3, "moyenne": 2, "faible": 1}
 ALLOWED_EXT = {".pdf", ".docx", ".txt", ".md"}
 MAX_UPLOAD_MB = 10
 MAX_PDF_PAGES = 100
-MAX_TEXT_CHARS = 150_000
+MAX_TEXT_CHARS = 200_000
 MIN_TEXT_CHARS = 200
+# Au-delà de ce seuil, le journal signale un document long ; le texte intégral reste analysé en mémoire.
+LONG_DOC_CHARS = 40_000
 
 # Options de session (surchargées par l'interface, jamais persistées sur disque)
 _RUNTIME = {

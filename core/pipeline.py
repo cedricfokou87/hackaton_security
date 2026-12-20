@@ -557,8 +557,14 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
         run.stop_reason, run.security["error"] = "document_illisible", str(e)
         return run
     up["pages"], up["chars"] = meta["pages"], len(text)
-    J.add("ingestion", f"Texte extrait en mémoire : {len(text)} caractères" + (f", {meta['pages']} pages." if meta["pages"] else "."),
-          resources={"stockage": "mémoire uniquement (aucune écriture disque)"}, duration_ms=int((time.time() - t0) * 1000),
+    long_note = ""
+    if len(text) >= config.LONG_DOC_CHARS:
+        long_note = (f" Document long ({len(text)} caractères) : le texte intégral est analysé en mémoire, "
+                     "sans troncature silencieuse.")
+    J.add("ingestion", f"Texte extrait en mémoire : {len(text)} caractères" + (f", {meta['pages']} pages." if meta["pages"] else ".") + long_note,
+          resources={"stockage": "mémoire uniquement (aucune écriture disque)", "document_long": len(text) >= config.LONG_DOC_CHARS,
+                     "limite": config.MAX_TEXT_CHARS},
+          duration_ms=int((time.time() - t0) * 1000),
           title="Lecture du document en mémoire")
 
     p("Détection d'injections de prompt")
