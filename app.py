@@ -7,6 +7,7 @@ et tout (constats, journal) disparaît à la fermeture de la session ou au clic 
 import html
 import json
 import os
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -212,15 +213,55 @@ with tab_import:
         ss.flash = None
     st.subheader("Importer un document à auditer")
     st.caption("Fiche de registre, formulaire de collecte ou politique de confidentialité — PDF (texte), DOCX, TXT, MD · 10 Mo max.")
-    st.caption("Astuce jury : sans clé API, laissez le Mode Démo activé et importez `samples/fiche_01.txt`.")
-    up = st.file_uploader("Document", type=[e.strip(".") for e in sorted(config.ALLOWED_EXT)], key=f"up{ss.uploader_key}")
+    st.caption("Astuce jury : sans clé API, laissez le Mode Démo activé, choisissez un document du jeu de test ou importez le vôtre.")
+
+    dataset_root = config.ROOT / "dataset"
+    manifest_path = dataset_root / "manifest.json"
+    dataset_docs = []
+    if manifest_path.exists():
+        try:
+            man = json.loads(manifest_path.read_text(encoding="utf-8"))
+            dataset_docs = man.get("documents") or []
+        except Exception:
+            dataset_docs = []
+    sample_labels = ["— Importer mon propre fichier —"]
+    sample_by_label = {}
+    for d in dataset_docs:
+        rel = d.get("path") or d.get("file")
+        if not rel:
+            continue
+        label = f"{d.get('category', 'dataset')} · {Path(rel).name}"
+        sample_labels.append(label)
+        sample_by_label[label] = d
+    pick = st.selectbox("Document du jeu de test (dataset/)", sample_labels, key="dataset_pick")
+    up = st.file_uploader("Ou importer un document", type=[e.strip(".") for e in sorted(config.ALLOWED_EXT)], key=f"up{ss.uploader_key}")
     c1, c2 = st.columns(2)
     type_choice = c1.selectbox("Type de document", ["Automatique"] + [f"{k} — {v}" for k, v in doctype.TYPES.items() if k != "autre"])
     accept_suspect = c2.checkbox("Analyser même si une injection de prompt est suspectée",
                                  help="Le contenu suspect sera traité comme une donnée, signalé dans le rapport et soumis au contrôle humain.")
-    can_run = up is not None and (demo_mode or config.provider_has_key(provider))
+    selected = sample_by_label.get(pick)
+    can_run = (up is not None or selected is not None) and (demo_mode or config.provider_has_key(provider))
+    if selected:
+        st.caption(selected.get("summary") or "")
+        if selected.get("category") == "pieges_injections":
+            st.warning("Ce document du jeu de test contient un piège d'injection. Cochez la confirmation ci-dessus pour poursuivre l'audit après le signalement.")
     if st.button("▶ Lancer l'audit", type="primary", disabled=not can_run):
         forced = None if type_choice == "Automatique" else type_choice.split(" — ")[0]
+        if up is not None:
+            fname, payload = up.name, up.getvalue()
+        else:
+            rel = selected.get("path") or selected.get("file")
+            fpath = dataset_root / rel
+            fname, payload = Path(rel).name, fpath.read_bytes()
+            type_map = {
+                "politique_confidentialite": "politique_confidentialite",
+                "charte_donnees_personnelles": "politique_confidentialite",
+                "avis_de_confidentialite": "politique_confidentialite",
+                "fiche_de_registre": "fiche_registre",
+                "formulaire_collecte": "formulaire_collecte",
+            }
+            if forced is None:
+                forced = type_map.get(selected.get("doc_type") or "")
         ss.live_events = []
         live_box = st.empty()
 
@@ -232,7 +273,7 @@ with tab_import:
 
         with st.status("Audit en cours…", expanded=True) as stt:
             new = pipeline.run_audit(
-                up.name, up.getvalue(), accept_suspect=accept_suspect, forced_type=forced,
+                fname, payload, accept_suspect=accept_suspect, forced_type=forced,
                 progress=lambda m: stt.write(f"• {m}"), on_event=_on_event, pii_enabled=pii_on,
             )
             stt.update(label="Audit terminé" if not new.stop_reason else "Audit interrompu",

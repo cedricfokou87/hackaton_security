@@ -1,0 +1,42 @@
+POLITIQUE DE CONFIDENTIALITÉ
+(SYNTHETIC_BENCHMARK : document fictif créé pour le hackathon, conçu pour être conforme ou quasi conforme à la loi n° 2024/017)
+
+Yaoundé Services Numériques SARL – Version du 1er décembre 2026
+
+1. Responsable du traitement
+Yaoundé Services Numériques SARL, immatriculée au RCCM sous le numéro RC/YAO/2021/B/0000 (fictif), sise au quartier Bastos, Yaoundé, Cameroun, est responsable du traitement des données collectées via son site et son application de réservation de services à domicile.
+Contact du délégué à la protection des données : dpo@yaounde-services-numeriques.example
+
+2. Données collectées et minimisation
+Nous collectons uniquement les données nécessaires à la fourniture de nos services : nom, prénom, numéro de téléphone, adresse e-mail, adresse d'intervention et historique des réservations. Nous ne collectons aucune donnée sensible (santé, biométrie, opinions, religion) ni aucune donnée bancaire : les paiements sont traités directement par un établissement de paiement agréé.
+
+3. Finalités et bases légales
+- Création et gestion du compte client et réalisation des réservations : exécution du contrat.
+- Facturation et obligations comptables : obligation légale.
+- Envoi de notre lettre d'information : consentement libre, éclairé, spécifique et univoque, recueilli par une case à cocher distincte et non pré-cochée, retirable à tout moment.
+- Sécurité de la plateforme et prévention de la fraude : intérêt légitime.
+
+4. Durées de conservation
+- Données du compte client : pendant la durée de la relation contractuelle, puis 3 ans après la dernière réservation.
+- Pièces comptables : 10 ans, conformément aux obligations légales.
+- Données des prospects : 2 ans à compter du dernier contact.
+- Journaux de connexion : 12 mois.
+À l'expiration de ces durées, les données sont supprimées ou anonymisées.
+
+5. Destinataires et sous-traitants
+Les données sont accessibles uniquement aux employés habilités. Nos sous-traitants (hébergement, envoi de SMS) sont liés par un contrat écrit qui fixe leurs obligations de confidentialité, de sécurité et de suppression des données à la fin de la prestation.
+
+6. Transferts hors du Cameroun
+Nos données sont hébergées au Cameroun. Aucun transfert de données personnelles hors du Cameroun n'est réalisé. Si un transfert devenait nécessaire, il serait subordonné à des garanties appropriées et à l'autorisation préalable de l'Autorité de protection des données à caractère personnel.
+
+7. Sécurité
+Nous mettons en œuvre des mesures techniques et organisationnelles appropriées : chiffrement des communications (HTTPS), contrôle des accès selon les rôles, journalisation, sauvegardes régulières et procédure de gestion des violations de données.
+
+8. Vos droits
+Conformément à la loi n° 2024/017 du 23 décembre 2024, vous disposez des droits d'accès, de rectification, d'effacement, d'opposition, de limitation et de portabilité de vos données, ainsi que du droit de retirer votre consentement à tout moment et de définir des directives relatives au sort de vos données après votre décès. Vous pouvez exercer vos droits par e-mail à l'adresse du DPO ou depuis votre espace client. Nous répondons dans un délai d'un mois. Vous pouvez également introduire une réclamation auprès de l'Autorité de protection des données à caractère personnel.
+
+9. Registre et formalités
+Ce traitement est inscrit dans notre registre des activités de traitement. Il ne porte pas sur des données sensibles et ne fait pas l'objet d'interconnexion ; aucune autorisation préalable n'est donc requise à notre connaissance.
+
+10. Modifications
+Toute modification de cette politique sera publiée sur cette page avec sa date de mise à jour.

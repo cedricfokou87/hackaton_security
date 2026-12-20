@@ -1,0 +1,53 @@
+FICHE DE REGISTRE DES ACTIVITÉS DE TRAITEMENT
+(Document interne – SYNTHETIC_BENCHMARK : document fictif créé pour le hackathon)
+
+Organisation : Clinique Santé Plus SARL (fictive), Bonapriso, Douala, Cameroun
+Responsable de traitement : Direction générale de la Clinique Santé Plus SARL
+Délégué à la protection des données (DPO) : non désigné à ce jour
+Référence de la fiche : REG-2026-003
+Date de dernière mise à jour : 10 novembre 2026
+
+1. Nom du traitement
+Gestion des dossiers patients et prise de rendez-vous en ligne.
+
+2. Finalités
+- Enregistrer les patients et gérer leurs rendez-vous (accueil, rappels par SMS).
+- Constituer et suivre le dossier médical du patient.
+- Facturer les consultations et transmettre les dossiers aux assurances maladie partenaires.
+- Envoyer des offres promotionnelles de la clinique et de laboratoires partenaires.
+
+3. Base légale invoquée
+Exécution du contrat de soins. Aucune mention du consentement pour les données de santé ni pour la prospection commerciale.
+
+4. Catégories de personnes concernées
+Patients (adultes et mineurs accompagnés), accompagnants, personnel soignant.
+
+5. Catégories de données collectées
+- Identification : nom, prénom, date et lieu de naissance, numéro de CNI, photo.
+- Contact : téléphone, e-mail, adresse, personne à contacter en cas d'urgence.
+- Données de santé : antécédents médicaux, diagnostics, prescriptions, résultats d'analyses, groupe sanguin.
+- Données biométriques : empreinte digitale relevée à l'accueil pour identifier le patient.
+- Données financières : numéro d'assuré, coordonnées bancaires pour le paiement.
+- Religion du patient (champ « religion » du formulaire d'admission, facultatif mais présent).
+
+6. Destinataires
+Personnel médical et administratif habilité, laboratoire d'analyses partenaire, assurances maladie, prestataire d'envoi de SMS, laboratoires pharmaceutiques partenaires (pour la prospection).
+
+7. Sous-traitants
+- Hébergeur du logiciel de gestion : société située à l'étranger (pays non précisé).
+- Prestataire SMS : société locale.
+
+8. Transferts hors du Cameroun
+Les sauvegardes du logiciel sont hébergées sur des serveurs situés hors du Cameroun. Aucune autorisation de l'autorité de protection des données n'est mentionnée, aucune garantie n'est décrite.
+
+9. Durée de conservation
+« Les dossiers sont conservés aussi longtemps que nécessaire, sans limite de durée. » Les données des prospects sont conservées indéfiniment.
+
+10. Mesures de sécurité
+Mots de passe individuels pour le personnel. Pas de chiffrement mentionné, pas de journalisation des accès, pas de procédure en cas de violation de données.
+
+11. Droits des personnes
+Aucune information sur les droits d'accès, de rectification, d'opposition ou d'effacement n'est inscrite dans la fiche. Aucune modalité d'exercice des droits n'est prévue.
+
+12. Formalités préalables
+Aucune déclaration ni demande d'autorisation auprès de l'autorité n'est mentionnée.

@@ -1,0 +1,31 @@
+FORMULAIRE D'INSCRIPTION AU PROGRAMME DE FIDÉLITÉ
+(SYNTHETIC_BENCHMARK : document fictif créé pour le hackathon)
+
+Enseigne : Marché du Wouri (fictif), Douala, Cameroun
+« Remplissez ce formulaire pour obtenir votre carte de fidélité gratuite et profiter de nos réductions. »
+
+Champs à remplir (tous marqués obligatoires *) :
+1. Nom * ______________________
+2. Prénom * ______________________
+3. Date de naissance * ____ / ____ / ______
+4. Numéro de CNI * ______________________
+5. Adresse complète du domicile * ______________________
+6. Téléphone mobile * ______________________
+7. Adresse e-mail * ______________________
+8. Situation matrimoniale * : [ ] Célibataire [ ] Marié(e) [ ] Divorcé(e) [ ] Veuf(ve)
+9. Nombre d'enfants * ______
+10. Profession et revenu mensuel approximatif * : ______________________
+11. Religion * : ______________________
+12. Empreinte digitale (relevée sur la tablette à la caisse) *
+13. Numéro de compte Mobile Money * ______________________
+14. Photo du client *
+
+Préférences :
+[ ] J'accepte de recevoir des offres par SMS, e-mail, WhatsApp et appel téléphonique de Marché du Wouri et de ses partenaires commerciaux.
+
+Mention figurant en bas du formulaire, en petits caractères :
+« En signant ce formulaire, le client accepte que ses données soient utilisées par Marché du Wouri et transmises à ses partenaires. »
+
+Signature du client : ______________________  Date : ____ / ____ / ______
+
+(Aucune information n'est donnée sur le responsable du traitement, les finalités précises, la durée de conservation, les droits du client ni le contact pour les exercer. Aucune case de consentement distincte n'est prévue pour les données sensibles ou biométriques.)

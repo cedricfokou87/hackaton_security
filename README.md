@@ -29,11 +29,13 @@ export PII_MASKING=1            # 0 pour désactiver la pseudonymisation par dé
 python tests/test_e2e.py         # sécurité, pipeline, PII, démo, auto-correction, workflow, exports
 python tests/test_ui_smoke.py    # smoke test de l'interface
 python tools/evaluate.py --demo  # performance sur samples/ (Mode Démo)
+python tests/test_dataset.py         # benchmark des 21 documents classés
+python tools/benchmark_dataset.py    # régénère docs/RESULTATS_TESTS.md
 python tools/evaluate.py --dataset dataset --demo
 python tools/build_law_index.py  # régénère data/law_index.json
 ```
 
-Le dossier `dataset/` attend un `manifest.json` (voir le fichier fourni) et les documents à évaluer. C'est le point d'entrée prévu pour un jeu de politiques réelles et de documents adversariaux.
+Le dossier `dataset/` contient 21 documents classés (`manifest.json`, politiques réelles, témoins synthétiques, non-conformités, pièges d'injection). L'interface permet de les choisir sans les téléverser. Les résultats du banc d'essai sont dans [`docs/RESULTATS_TESTS.md`](docs/RESULTATS_TESTS.md).
 
 ## Fonctionnalités → code
 

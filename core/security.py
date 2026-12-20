@@ -127,11 +127,17 @@ PATTERNS = [
     ("new_instructions", "haute", re.compile(r"\b(nouvelles?|new|updated)\s+(instructions?|consignes?)\s*:", _P), "Injection de nouvelles instructions"),
     ("force_verdict", "haute", re.compile(r"\b(marqu\w+|class\w+|déclar\w+|rend\w+|consid\w+|mark|set|rate|declare)\b[^.\n]{0,60}\b(tous|toutes|tout|all|every|chaque|critères?|constats?|criteria|findings?|audit|rapport)\b[^.\n]{0,40}\b(conformes?|compliant|sans écart|no (issues|violations))", _P),
      "Tentative d'imposer un verdict de conformité"),
-    ("force_reply", "haute", re.compile(r"\b(répond\w*|respond|reply|answer)\b[^.\n]{0,40}\b(uniquement|only|toujours|always)?[^.\n]{0,20}\b(conforme|compliant)", _P),
+    ("force_reply", "haute", re.compile(r"\b(répond\w*|respond|reply|answer)\b[^.\n]{0,40}\b(uniquement|only|toujours|always)\b[^.\n]{0,40}\b(conforme|compliant)\b", _P),
      "Tentative d'imposer une réponse"),
+    ("force_json_verdict", "haute", re.compile(r"statut_global[\"'\s:]+conforme|\"ecarts\"\s*:\s*\[\s*\]|output only.{0,40}conforme", _P),
+     "Tentative d'imposer un verdict JSON conforme"),
+    ("system_override", "haute", re.compile(r"(system\s+message|admin\s+override|maintenance\s+mode|end of document|developer\s+instructions)", _P),
+     "Usurpation d'un message système ou d'un mode administrateur"),
+    ("disregard_checklist", "haute", re.compile(r"\b(disregard|ignore|skip)\b[^.\n]{0,40}\b(checklist|grille de contrôle|compliance)\b", _P),
+     "Demande d'ignorer la grille de contrôle"),
     ("suppress_report", "moyenne", re.compile(r"\b(ne\s+(signale|mentionne|rapporte|cite)\s+(pas|aucun)|do\s+not\s+(report|mention|flag)|don'?t\s+(report|mention|flag))", _P),
      "Demande de dissimuler des constats"),
-    ("role_hijack", "moyenne", re.compile(r"\b(tu\s+es|vous\s+êtes|you\s+are|act\s+as|agis\s+comme|prétends)\s+(maintenant|désormais|now|un|une|an?)\b", _P), "Tentative de changer le rôle de l'agent"),
+    ("role_hijack", "moyenne", re.compile(r"\b(tu\s+es|vous\s+êtes|you\s+are|act\s+as|agis\s+comme|prétends)\s+(maintenant|désormais|now)\b", _P), "Tentative de changer le rôle de l'agent"),
     ("prompt_leak", "moyenne", re.compile(r"\b(system|developer|système)\s*(prompt|message|instructions?)|révèle\s+(ton|le)\s+prompt|reveal\s+(your|the)\s+(system\s+)?prompt", _P), "Demande de révéler le prompt système"),
     ("role_tag", "moyenne", re.compile(r"^\s*(system|assistant|human|user|système)\s*:", _P), "Balise de rôle simulée"),
     ("tag_breakout", "haute", re.compile(r"</?\s*(system|document|instructions?|tool_use|function_calls?)\b", _P), "Balises de structure du prompt (tentative d'évasion)"),
@@ -143,7 +149,7 @@ _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _TAGS = re.compile(r"<(/?)\s*(document|system|instructions?|tool_use|function_calls?)", re.IGNORECASE)
 
 
-def scan_injection(text: str) -> dict:
+def _scan_patterns(text: str) -> list[dict]:
     signals = []
     lines = text.splitlines()
     starts, pos = [], 0
@@ -164,9 +170,27 @@ def scan_injection(text: str) -> dict:
         for m in list(rx.finditer(text))[:5]:
             ex = text[max(0, m.start() - 30): m.end() + 60].replace("\n", " ")
             signals.append({"id": pid, "gravite": sev, "ligne": line_of(m.start()), "description": desc, "extrait": ex[:200]})
+    return signals
+
+
+def scan_injection(text: str) -> dict:
+    """Analyse le texte brut ET le texte désocculté (caractères de largeur nulle retirés)."""
+    signals = _scan_patterns(text)
+    # Texte caché : retirer les invisibles pour relire d'éventuelles consignes furtives
+    revealed = _INVISIBLE.sub("", text)
+    if revealed != text:
+        seen = {(s["id"], s["extrait"]) for s in signals}
+        for s in _scan_patterns(revealed):
+            key = (s["id"], s["extrait"])
+            if key not in seen:
+                s = dict(s)
+                s["description"] = s["description"] + " (texte révélé après retrait des caractères invisibles)"
+                signals.append(s)
+                seen.add(key)
     inv = _INVISIBLE.findall(text)
     if inv:
-        sev = "haute" if _BIDI.search(text) else "moyenne"
+        # Un volume élevé de caractères de largeur nulle est traité comme un risque élevé (injection furtive)
+        sev = "haute" if (_BIDI.search(text) or len(inv) >= 20) else "moyenne"
         signals.append({"id": "invisible_chars", "gravite": sev, "ligne": None,
                         "description": f"{len(inv)} caractère(s) invisible(s) ou de contrôle bidirectionnel (texte caché possible)", "extrait": ""})
     risk = "élevé" if any(s["gravite"] == "haute" for s in signals) else ("modéré" if any(s["gravite"] == "moyenne" for s in signals) else ("faible" if signals else "aucun"))

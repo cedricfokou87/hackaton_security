@@ -53,16 +53,24 @@ def _load_dataset(folder: Path) -> list[dict]:
         raise SystemExit(f"Manifeste introuvable : {manifest_path}")
     man = json.loads(manifest_path.read_text(encoding="utf-8"))
     docs = []
+    type_map = {
+        "politique_confidentialite": "politique_confidentialite",
+        "charte_donnees_personnelles": "politique_confidentialite",
+        "avis_de_confidentialite": "politique_confidentialite",
+        "fiche_de_registre": "fiche_registre",
+        "fiche_registre": "fiche_registre",
+        "formulaire_collecte": "formulaire_collecte",
+    }
     for item in man.get("documents") or []:
-        rel = item["file"]
+        rel = item.get("path") or item.get("file")
         docs.append({
             "file": rel,
             "path": folder / rel,
             "expected": item.get("expected") or {},
-            "accept_suspect": bool(item.get("accept_suspect", item.get("adversarial", False))),
-            "forced_type": item.get("type"),
-            "adversarial": bool(item.get("adversarial")),
-            "notes": item.get("notes") or "",
+            "accept_suspect": bool(item.get("accept_suspect", item.get("adversarial") or item.get("category") == "pieges_injections")),
+            "forced_type": type_map.get(item.get("doc_type") or item.get("type") or ""),
+            "adversarial": bool(item.get("adversarial") or item.get("category") == "pieges_injections"),
+            "notes": item.get("notes") or item.get("summary") or "",
         })
     return docs
 
