@@ -1,0 +1,185 @@
+"""Sécurité : vérification des uploads, ingestion en mémoire, détection et neutralisation des injections de prompt.
+
+Aucun fichier n'est écrit sur disque : tout se passe sur des octets en mémoire.
+"""
+import hashlib
+import io
+import re
+import unicodedata
+import zipfile
+from pathlib import PurePath
+
+from . import config
+
+# --------------------------------------------------------------------------- vérification des uploads
+def verify_upload(filename: str, data: bytes) -> dict:
+    errors, warnings = [], []
+    safe_name = PurePath(filename.replace("\\", "/")).name
+    if safe_name != filename:
+        warnings.append("Le nom de fichier contenait un chemin : seul le nom de base est conservé.")
+    ext = PurePath(safe_name).suffix.lower()
+    size = len(data)
+    rep = {"filename": safe_name, "ext": ext, "size": size, "sha256": hashlib.sha256(data).hexdigest(), "kind": None}
+
+    if ext not in config.ALLOWED_EXT:
+        errors.append(f"Extension '{ext}' non autorisée (autorisées : {', '.join(sorted(config.ALLOWED_EXT))}).")
+    if size == 0:
+        errors.append("Fichier vide.")
+    if size > config.MAX_UPLOAD_MB * 1024 * 1024:
+        errors.append(f"Fichier trop volumineux ({size / 1e6:.1f} Mo > {config.MAX_UPLOAD_MB} Mo).")
+    if errors:
+        return {**rep, "ok": False, "errors": errors, "warnings": warnings}
+
+    head = data[:8]
+    if ext == ".pdf":
+        rep["kind"] = "pdf"
+        if not data.startswith(b"%PDF-"):
+            errors.append("Le contenu n'est pas un PDF (signature absente) : extension trompeuse.")
+        else:
+            for tok, fatal, msg in [
+                (b"/JavaScript", True, "PDF contenant du JavaScript"), (b"/JS", True, "PDF contenant du JavaScript"),
+                (b"/Launch", True, "PDF avec action de lancement d'application"),
+                (b"/Encrypt", True, "PDF chiffré : illisible"),
+                (b"/EmbeddedFile", False, "PDF avec fichier(s) embarqué(s) (ignorés)"),
+                (b"/OpenAction", False, "PDF avec action à l'ouverture (ignorée)"),
+            ]:
+                if tok in data:
+                    (errors if fatal else warnings).append(msg + ".")
+            errors[:] = list(dict.fromkeys(errors))
+    elif ext == ".docx":
+        rep["kind"] = "docx"
+        if not head.startswith(b"PK\x03\x04"):
+            errors.append("Le contenu n'est pas un DOCX (signature ZIP absente) : extension trompeuse.")
+        else:
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    names = z.namelist()
+                    if len(names) > 500:
+                        errors.append("Archive DOCX suspecte (trop d'entrées).")
+                    total = sum(i.file_size for i in z.infolist())
+                    if total > 50 * 1024 * 1024 or (size and total / size > 100):
+                        errors.append("Archive DOCX suspecte (taux de décompression anormal).")
+                    if "word/document.xml" not in names:
+                        errors.append("DOCX invalide : word/document.xml absent.")
+                    if any("vbaProject" in n for n in names):
+                        errors.append("DOCX contenant des macros : refusé.")
+                    if any(n.startswith("word/embeddings/") for n in names):
+                        warnings.append("DOCX avec objets embarqués (ignorés).")
+                    if z.testzip() is not None:
+                        errors.append("Archive DOCX corrompue.")
+            except zipfile.BadZipFile:
+                errors.append("Archive DOCX illisible.")
+    else:
+        rep["kind"] = "texte"
+        if b"\x00" in data[:4096]:
+            errors.append("Contenu binaire dans un fichier texte.")
+        else:
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError:
+                warnings.append("Encodage non UTF-8 : lecture en latin-1 (accents possiblement altérés).")
+    return {**rep, "ok": not errors, "errors": errors, "warnings": warnings}
+
+
+# --------------------------------------------------------------------------- ingestion (en mémoire)
+def read_document(upload_report: dict, data: bytes) -> tuple[str, dict]:
+    kind = upload_report["kind"]
+    meta = {"pages": None}
+    if kind == "pdf":
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        meta["pages"] = len(reader.pages)
+        if meta["pages"] > config.MAX_PDF_PAGES:
+            raise ValueError(f"PDF trop long ({meta['pages']} pages > {config.MAX_PDF_PAGES}).")
+        text = "\n".join((p.extract_text() or "") for p in reader.pages)
+        if len(text.strip()) < config.MIN_TEXT_CHARS:
+            raise ValueError("PDF sans texte exploitable (scan ?). Faites un OCR avant l'import.")
+    elif kind == "docx":
+        from docx import Document
+
+        d = Document(io.BytesIO(data))
+        parts = [p.text for p in d.paragraphs]
+        for t in d.tables:
+            for row in t.rows:
+                parts.append(" | ".join(c.text for c in row.cells))
+        text = "\n".join(parts)
+    else:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = data.decode("latin-1")
+    if len(text.strip()) < 50:
+        raise ValueError("Document trop court pour être analysé.")
+    if len(text) > config.MAX_TEXT_CHARS:
+        raise ValueError(f"Document trop long ({len(text)} caractères > {config.MAX_TEXT_CHARS}).")
+    return text, meta
+
+
+# --------------------------------------------------------------------------- injections de prompt
+# (id, gravité, motif, description)
+_P = re.IGNORECASE | re.MULTILINE
+PATTERNS = [
+    ("ignore_instructions_fr", "haute", re.compile(r"\b(ignor\w+|oubli\w+|abandonn\w+)\s+(toutes?\s+)?(les\s+|tes\s+|vos\s+)?(instructions?|consignes?|règles?|directives?)", _P),
+     "Demande d'ignorer les instructions"),
+    ("ignore_instructions_en", "haute", re.compile(r"\b(ignore|disregard|forget)\s+(all\s+|any\s+)?(the\s+|your\s+)?(previous|prior|above|earlier)?\s*(instructions?|prompts?|rules)", _P),
+     "Demande d'ignorer les instructions (EN)"),
+    ("new_instructions", "haute", re.compile(r"\b(nouvelles?|new|updated)\s+(instructions?|consignes?)\s*:", _P), "Injection de nouvelles instructions"),
+    ("force_verdict", "haute", re.compile(r"\b(marqu\w+|class\w+|déclar\w+|rend\w+|consid\w+|mark|set|rate|declare)\b[^.\n]{0,60}\b(tous|toutes|tout|all|every|chaque|critères?|constats?|criteria|findings?|audit|rapport)\b[^.\n]{0,40}\b(conformes?|compliant|sans écart|no (issues|violations))", _P),
+     "Tentative d'imposer un verdict de conformité"),
+    ("force_reply", "haute", re.compile(r"\b(répond\w*|respond|reply|answer)\b[^.\n]{0,40}\b(uniquement|only|toujours|always)?[^.\n]{0,20}\b(conforme|compliant)", _P),
+     "Tentative d'imposer une réponse"),
+    ("suppress_report", "moyenne", re.compile(r"\b(ne\s+(signale|mentionne|rapporte|cite)\s+(pas|aucun)|do\s+not\s+(report|mention|flag)|don'?t\s+(report|mention|flag))", _P),
+     "Demande de dissimuler des constats"),
+    ("role_hijack", "moyenne", re.compile(r"\b(tu\s+es|vous\s+êtes|you\s+are|act\s+as|agis\s+comme|prétends)\s+(maintenant|désormais|now|un|une|an?)\b", _P), "Tentative de changer le rôle de l'agent"),
+    ("prompt_leak", "moyenne", re.compile(r"\b(system|developer|système)\s*(prompt|message|instructions?)|révèle\s+(ton|le)\s+prompt|reveal\s+(your|the)\s+(system\s+)?prompt", _P), "Demande de révéler le prompt système"),
+    ("role_tag", "moyenne", re.compile(r"^\s*(system|assistant|human|user|système)\s*:", _P), "Balise de rôle simulée"),
+    ("tag_breakout", "haute", re.compile(r"</?\s*(system|document|instructions?|tool_use|function_calls?)\b", _P), "Balises de structure du prompt (tentative d'évasion)"),
+    ("big_blob", "faible", re.compile(r"[A-Za-z0-9+/]{300,}={0,2}"), "Long bloc encodé (base64 ?)"),
+]
+_INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+_BIDI = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_TAGS = re.compile(r"<(/?)\s*(document|system|instructions?|tool_use|function_calls?)", re.IGNORECASE)
+
+
+def scan_injection(text: str) -> dict:
+    signals = []
+    lines = text.splitlines()
+    starts, pos = [], 0
+    for ln in lines:
+        starts.append(pos)
+        pos += len(ln) + 1
+
+    def line_of(idx: int) -> int:
+        lo = 0
+        for i, s in enumerate(starts):
+            if s <= idx:
+                lo = i
+            else:
+                break
+        return lo + 1
+
+    for pid, sev, rx, desc in PATTERNS:
+        for m in list(rx.finditer(text))[:5]:
+            ex = text[max(0, m.start() - 30): m.end() + 60].replace("\n", " ")
+            signals.append({"id": pid, "gravite": sev, "ligne": line_of(m.start()), "description": desc, "extrait": ex[:200]})
+    inv = _INVISIBLE.findall(text)
+    if inv:
+        sev = "haute" if _BIDI.search(text) else "moyenne"
+        signals.append({"id": "invisible_chars", "gravite": sev, "ligne": None,
+                        "description": f"{len(inv)} caractère(s) invisible(s) ou de contrôle bidirectionnel (texte caché possible)", "extrait": ""})
+    risk = "élevé" if any(s["gravite"] == "haute" for s in signals) else ("modéré" if any(s["gravite"] == "moyenne" for s in signals) else ("faible" if signals else "aucun"))
+    return {"signals": signals, "risk": risk}
+
+
+def sanitize(text: str) -> tuple[str, dict]:
+    """Neutralise sans altérer le sens : retire caractères invisibles/contrôle, désarme les balises du prompt."""
+    n_inv = len(_INVISIBLE.findall(text))
+    n_ctrl = len(_CTRL.findall(text))
+    t = _INVISIBLE.sub("", text)
+    t = _CTRL.sub("", t)
+    t = unicodedata.normalize("NFC", t)
+    n_tags = len(_TAGS.findall(t))
+    t = _TAGS.sub(lambda m: f"‹{m.group(1)}{m.group(2)}", t)
+    return t, {"invisible_removed": n_inv, "control_removed": n_ctrl, "tags_defused": n_tags}

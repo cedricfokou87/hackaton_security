@@ -1,0 +1,7 @@
+anthropic
+streamlit>=1.50
+pandas
+pyyaml
+pypdf
+python-docx
+reportlab

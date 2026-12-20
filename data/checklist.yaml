@@ -1,0 +1,221 @@
+# Grille de contrôle - Loi n° 2024/017
+# nature: "legal" (exigence du texte) | "bonne_pratique" (non contraignante, à étiqueter comme telle)
+# applicability: "toujours" | "conditionnel" (le critère peut être "non_applicable")
+# fields: champs extraits du document dont dépend le critère
+# sanctions: articles de sanction associés (pour la gravité)
+
+fields:
+  responsable: "Identité et coordonnées du responsable du traitement"
+  sous_traitant: "Sous-traitants ou prestataires qui traitent les données (nom, contrat)"
+  finalites: "Finalités du traitement"
+  categories_personnes: "Catégories de personnes concernées (clients, employés, élèves...)"
+  categories_donnees: "Catégories de données collectées"
+  donnees_sensibles: "Données sensibles (santé, biométrie, religion, origine ethnique, opinions, transactions bancaires, condamnations...)"
+  mineurs: "Données de mineurs de moins de 18 ans / consentement parental"
+  base_legale: "Base légale invoquée (consentement ou dérogation) et modalité de recueil du consentement"
+  destinataires: "Destinataires ou catégories de destinataires"
+  duree_conservation: "Durée de conservation et son justificatif"
+  information_personnes: "Modalités d'information des personnes à la collecte"
+  droits: "Droits mentionnés aux personnes (accès, rectification, effacement, opposition, limitation, portabilité) et procédure"
+  securite: "Mesures de sécurité techniques et organisationnelles (chiffrement, contrôle d'accès, sauvegardes, traçabilité)"
+  transfert_etranger: "Transfert de données vers l'étranger (pays, garanties, autorisation)"
+  decision_automatisee: "Décision automatisée ou profilage"
+  prospection: "Prospection directe / commerciale"
+  autorisation: "Autorisation de l'Autorité de protection des données (numéro, date)"
+  registre: "Tenue d'un registre des traitements"
+  evaluation_impact: "Évaluation d'impact / analyse de risque"
+  violation: "Procédure de notification des violations de données"
+
+criteria:
+  - id: C01
+    label: Finalité déterminée, explicite et légitime
+    nature: legal
+    applicability: toujours
+    articles: ["11", "67"]
+    sanctions: ["67"]
+    severity: haute
+    fields: [finalites]
+    guidance: "Une finalité vague (« améliorer nos services », « divers usages ») n'est pas déterminée. Plusieurs finalités doivent être listées séparément."
+
+  - id: C02
+    label: Base légale et consentement
+    nature: legal
+    applicability: toujours
+    articles: ["9", "10", "38", "50"]
+    sanctions: ["66"]
+    severity: haute
+    fields: [base_legale, finalites]
+    guidance: >
+      L'art. 9 pose le consentement préalable, libre, éclairé, spécifique et univoque, avec trois dérogations
+      (obligation légale, mission d'intérêt public, santé). L'art. 50 interdit tout traitement sans consentement.
+      Ce texte ne liste PAS « intérêt légitime » ni « exécution du contrat » comme bases. Si le document invoque une
+      base de ce type, signale-le comme écart potentiel ET marque la question comme ambiguë (statut "indetermine"
+      si la lecture de la loi est discutable). Ne raisonne pas par analogie avec le RGPD.
+
+  - id: C03
+    label: Données de mineurs
+    nature: legal
+    applicability: conditionnel
+    articles: ["9", "18", "41"]
+    sanctions: []
+    severity: haute
+    fields: [mineurs, categories_personnes, base_legale]
+    guidance: "Non applicable si rien n'indique que des mineurs de moins de 18 ans sont concernés. Sinon : consentement des parents ou du représentant légal (art. 9 al. 3), données limitées au nécessaire (art. 18)."
+
+  - id: C04
+    label: Données sensibles
+    nature: legal
+    applicability: conditionnel
+    articles: ["48", "66", "19"]
+    sanctions: ["66"]
+    severity: critique
+    fields: [donnees_sensibles, base_legale, autorisation]
+    guidance: "Non applicable si aucune donnée sensible n'est traitée. L'art. 48 al. 1 formule une interdiction dont la portée est ambiguë (ex. « biométrie en matière de santé ») : en cas de doute sur la portée, statut 'indetermine'. L'art. 66 exige le consentement exprès."
+
+  - id: C05
+    label: Minimisation des données
+    nature: bonne_pratique
+    applicability: toujours
+    articles: ["11", "18", "36"]
+    sanctions: []
+    severity: moyenne
+    fields: [categories_donnees, finalites]
+    guidance: "Le texte n'énonce pas la minimisation comme principe général (seulement art. 18 pour les mineurs et art. 36 al. 2 pour l'interconnexion). Présente ce critère comme une BONNE PRATIQUE et dis-le dans la justification. Cherche des données collectées qui ne sont pas justifiées par les finalités."
+
+  - id: C06
+    label: Durée de conservation
+    nature: legal
+    applicability: toujours
+    articles: ["13", "21", "28"]
+    sanctions: ["61"]
+    severity: haute
+    fields: [duree_conservation, finalites]
+    guidance: "Vérifie qu'une durée précise (ou critère précis) est indiquée, qu'elle est proportionnée à la finalité et qu'elle est communiquée aux personnes (art. 21). N'invente JAMAIS une durée maximale légale : les durées maximales sont fixées par le référentiel de l'Autorité (art. 28), non fourni. Termes comme « aussi longtemps que nécessaire » sans précision = écart."
+
+  - id: C07
+    label: Information des personnes à la collecte
+    nature: legal
+    applicability: toujours
+    articles: ["14", "21"]
+    sanctions: ["56"]
+    severity: haute
+    fields: [information_personnes, responsable, finalites, categories_donnees, destinataires, droits, duree_conservation, transfert_etranger]
+    checklist_items:
+      - identité du responsable
+      - finalités
+      - catégories de données
+      - destinataires
+      - possibilité de refuser de figurer sur le fichier
+      - droits (accès, rectification, effacement, opposition, limitation, portabilité)
+      - droit de réclamation auprès de l'Autorité
+      - durée de conservation
+      - transfert éventuel vers un Etat étranger
+    guidance: "L'art. 21 est une liste fermée. Évalue chaque élément de checklist_items et indique lesquels manquent."
+
+  - id: C08
+    label: Exercice des droits des personnes
+    nature: legal
+    applicability: toujours
+    articles: ["23", "37", "38", "39", "40", "42", "43", "46", "47"]
+    sanctions: ["64", "56"]
+    severity: haute
+    fields: [droits]
+    guidance: "Vérifie que les droits sont mentionnés ET qu'un moyen concret de les exercer est prévu (contact, procédure). Les délais de réponse sont fixés par voie réglementaire (art. 47) : ne pas inventer de délai légal."
+
+  - id: C09
+    label: Sécurité et confidentialité
+    nature: legal
+    applicability: toujours
+    articles: ["15", "22", "24", "25", "27"]
+    sanctions: ["57"]
+    severity: haute
+    fields: [securite]
+    guidance: "Cherche des mesures concrètes (chiffrement, accès restreints par habilitation, sauvegardes protégées, traçabilité des accès, confidentialité). Une affirmation générique (« nous sécurisons vos données ») ne suffit pas."
+
+  - id: C10
+    label: Sous-traitance
+    nature: legal
+    applicability: conditionnel
+    articles: ["16", "26", "30"]
+    sanctions: []
+    severity: moyenne
+    fields: [sous_traitant, securite]
+    guidance: "Non applicable si aucun sous-traitant n'est mentionné ni évoqué. Sinon : contrat écrit définissant type de données, catégories de personnes, obligations et droits (art. 30), garanties de sécurité suffisantes."
+
+  - id: C11
+    label: Transfert de données vers l'étranger
+    nature: legal
+    applicability: conditionnel
+    articles: ["21", "32"]
+    sanctions: ["60", "69"]
+    severity: critique
+    fields: [transfert_etranger, autorisation, sous_traitant]
+    guidance: "Attention aux transferts implicites : hébergement cloud, outils SaaS, sous-traitants situés hors du Cameroun. Autorisation préalable de l'Autorité obligatoire (art. 32 al. 1). Non applicable seulement si le document exclut clairement tout transfert ou si rien ne l'évoque (dans ce cas 'information_manquante' si un outil cloud est cité)."
+
+  - id: C12
+    label: Autorisation préalable de l'Autorité
+    nature: legal
+    applicability: toujours
+    articles: ["19", "49"]
+    sanctions: ["55"]
+    severity: critique
+    fields: [autorisation]
+    guidance: "Vérifie la mention d'une autorisation (numéro, date). Le délai de mise en conformité de 18 mois (art. 73) court depuis le 23/12/2024. Si les modalités réglementaires ne sont pas connues, ne conclus pas à une illégalité certaine : signale-le."
+
+  - id: C13
+    label: Registre des traitements
+    nature: legal
+    applicability: toujours
+    only_types: [fiche_registre]   # hors de ce type : non_applicable (critère propre à la fiche de registre)
+    articles: ["29"]
+    sanctions: []
+    severity: moyenne
+    fields: [registre, responsable, sous_traitant, finalites, categories_personnes, categories_donnees, destinataires, autorisation]
+    checklist_items:
+      - nom et coordonnées du responsable (et du sous-traitant le cas échéant)
+      - finalités du traitement
+      - catégories de personnes concernées
+      - catégories de données
+      - catégories de destinataires
+      - documents attestant des garanties ou numéro d'autorisation de l'Autorité
+    guidance: "L'art. 29 al. 2 est une liste fermée. Évalue chaque élément."
+
+  - id: C14
+    label: Gestion des violations de données
+    nature: legal
+    applicability: toujours
+    articles: ["22"]
+    sanctions: []
+    severity: moyenne
+    fields: [violation]
+    guidance: "Cherche une procédure d'information sans délai de l'Autorité et des personnes concernées."
+
+  - id: C15
+    label: Décision automatisée et profilage
+    nature: legal
+    applicability: conditionnel
+    articles: ["44", "65", "21"]
+    sanctions: ["65"]
+    severity: critique
+    fields: [decision_automatisee, base_legale]
+    guidance: "Non applicable s'il n'y a ni décision automatisée ni profilage. Sinon : information, consentement explicite, intervention humaine, possibilité de contester. L'art. 65 sanctionne lourdement le profilage : signale la gravité et laisse la qualification à l'humain."
+
+  - id: C16
+    label: Prospection directe
+    nature: legal
+    applicability: conditionnel
+    articles: ["40", "41", "64"]
+    sanctions: ["64"]
+    severity: haute
+    fields: [prospection, base_legale]
+    guidance: "Non applicable s'il n'y a aucune prospection. Sinon : consentement préalable pour la communication à des tiers ou l'utilisation à des fins de prospection directe (art. 41), droit d'opposition respecté (art. 40 al. 4)."
+
+  - id: C17
+    label: Évaluation d'impact / analyse de risque
+    nature: legal
+    applicability: conditionnel
+    articles: ["25", "33"]
+    sanctions: []
+    severity: moyenne
+    fields: [evaluation_impact, donnees_sensibles, mineurs, decision_automatisee]
+    guidance: "Obligatoire si risque élevé pour les droits et libertés (art. 33). Les critères détaillés sont fixés par voie réglementaire : indique 'à confronter à la réglementation' plutôt que de conclure à une obligation certaine hors cas évidents (données sensibles à grande échelle, profilage)."
