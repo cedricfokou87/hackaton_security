@@ -546,7 +546,7 @@ with tab_import:
                 st.rerun()
         st.markdown("#### Vérification de l'upload")
         u = run.upload or {}
-        st.write(f"**{u.get('filename')}** · {u.get('size', 0):,} octets · type détecté : {u.get('kind')} · SHA-256 `{(u.get('sha256') or '')[:16]}…`")
+        st.write(f"**{html.escape(str(u.get('filename') or ''))}** · {u.get('size', 0):,} octets · type détecté : {u.get('kind')} · SHA-256 `{(u.get('sha256') or '')[:16]}…`")
         for w in u.get("warnings", []):
             st.warning(w)
         st.markdown("#### Protection contre les injections de prompt")
@@ -683,7 +683,10 @@ with tab_find:
                         st.markdown("Après — correction proposée")
                         st.markdown(f"<div class='diff-after'>{html.escape(f['correction'])}</div>", unsafe_allow_html=True)
                 if h["decision"]:
-                    st.caption(f"👤 Constat {h['decision']} par {h['reviewer']} le {h['reviewed_at']}" + (f" — {h['comment']}" if h["comment"] else ""))
+                    st.caption(
+                        f"👤 Constat {html.escape(str(h['decision']))} par {html.escape(str(h['reviewer']))} le {html.escape(str(h['reviewed_at']))}"
+                        + (f" — {html.escape(str(h['comment']))}" if h["comment"] else "")
+                    )
                 if h["correction_decision"]:
                     st.caption(f"👤 Correction {h['correction_decision']} par {h['correction_reviewer']}" +
                                (f" — {h['correction_comment']}" if h["correction_comment"] else ""))
@@ -782,7 +785,7 @@ with tab_report:
             st.metric("Score provisoire (brouillon)", f"{run.score.get('score')} / 100")
     else:
         mdl = export.build_model(run)
-        st.success(f"Rapport VALIDÉ par {mdl['validated_by']} le {mdl['validated_at']}")
+        st.success(f"Rapport VALIDÉ par {html.escape(str(mdl['validated_by']))} le {html.escape(str(mdl['validated_at']))}")
         s = mdl["score"]
         k1, k2, k3 = st.columns(3)
         k1.metric("Score", f"{s['score']} / 100")
@@ -798,7 +801,7 @@ with tab_report:
             col.download_button(f"⬇ {name}", data, fname, mime, on_click=log_export, args=(fmt,), width="stretch")
         st.caption("Les exports sont générés à la demande depuis la mémoire de la session : téléchargez-les avant de quitter.")
         with st.expander("Aperçu du rapport", expanded=True):
-            st.markdown(export.to_markdown(mdl))
+            st.markdown(html.escape(export.to_markdown(mdl)).replace("\n", "  \n"))
 
 # --------------------------------------------------------------------------- 6. loi
 with tab_law:

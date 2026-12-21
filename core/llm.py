@@ -77,6 +77,46 @@ def last_rate_limit_info() -> dict:
     return dict(getattr(_rate_limit_local, "info", {}) or {})
 
 
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)([?&]key=)[^&\s\"']+"),
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-+/=]+"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{10,}"),
+    re.compile(r"\bgsk_[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"\bxai-[A-Za-z0-9_\-]{8,}"),
+)
+
+
+def redact_secrets(text, api_key: str | None = None) -> str:
+    """Masque les clés API dans un message d'erreur ou de journal."""
+    out = "" if text is None else str(text)
+    key = (api_key or "").strip()
+    if not key:
+        try:
+            provider = config.detect_provider()
+            key = config.api_key_for(provider) if provider != "demo" else ""
+        except Exception:
+            key = ""
+    if key and len(key) >= 6:
+        out = out.replace(key, "[clé masquée]")
+    for rx in _SECRET_PATTERNS:
+        if rx.groups:
+            out = rx.sub(lambda m: (m.group(1) if m.lastindex else "") + "[clé masquée]", out)
+        else:
+            out = rx.sub("[clé masquée]", out)
+    return out
+
+
+def redact_obj(value, api_key: str | None = None):
+    if isinstance(value, str):
+        return redact_secrets(value, api_key)
+    if isinstance(value, list):
+        return [redact_obj(v, api_key) for v in value]
+    if isinstance(value, dict):
+        return {k: redact_obj(v, api_key) for k, v in value.items()}
+    return value
+
+
 def _header_map(headers) -> dict:
     if not headers:
         return {}
@@ -200,9 +240,9 @@ def friendly_error(provider: str, status: int | None, body: str) -> str:
         base = labels.get(status, f"Erreur du fournisseur {provider}.")
     prefix = f"HTTP {status} — " if status else ""
     if detail:
-        return f"{prefix}{base} Détail : {detail[:400]}"
+        return redact_secrets(f"{prefix}{base} Détail : {detail[:400]}")
     if not status and body:
-        return f"{base} Détail : {str(body)[:400]}"
+        return redact_secrets(f"{base} Détail : {str(body)[:400]}")
     return prefix + base
 
 
@@ -437,8 +477,9 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
                 _check_cancel(cancel_event)
                 time.sleep(0.1)
     if isinstance(last, QuotaExceededError):
+        last.detail = redact_secrets(last.detail)
         raise last
-    raise LLMError(f"Échec de l'appel au modèle après {attempts} tentative(s) : {last}") from last
+    raise LLMError(redact_secrets(f"Échec de l'appel au modèle après {attempts} tentative(s) : {last}")) from last
 
 
 def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: str, cancel_event=None):
@@ -482,6 +523,8 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
     if provider == "custom" and not key:
         key = "local"
     base_url = config.base_url_for(provider)
+    if provider == "custom":
+        base_url = config.require_http_base_url(base_url)
     cache_key = _cache_key(provider, key, base_url)
     if cache_key not in _clients:
         from openai import OpenAI
@@ -574,11 +617,11 @@ def _gemini_post(url: str, api_key: str, payload: dict, cancel_event=None):
         watcher = threading.Thread(target=_watch, daemon=True)
         watcher.start()
     try:
-        return client.post(url, params={"key": api_key}, json=payload)
+        return client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
     except Exception as e:
         if cancel_event is not None and cancel_event.is_set():
             raise AuditCancelled("Audit arrêté par l'utilisateur") from e
-        raise
+        raise LLMError(redact_secrets(f"Connexion au fournisseur impossible. Détail : {e}", api_key)) from e
     finally:
         stop.set()
         with _http_lock:

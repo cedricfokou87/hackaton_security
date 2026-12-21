@@ -205,8 +205,8 @@ class FakeClient:
     def __init__(self, timeout=None):
         self.closed = False
 
-    def post(self, url, params=None, json=None):
-        return FakeClient.handler(url, params=params, json=json, client=self)
+    def post(self, url, params=None, json=None, headers=None):
+        return FakeClient.handler(url, params=params, json=json, client=self, headers=headers)
 
     def close(self):
         self.closed = True
@@ -230,7 +230,7 @@ config.set_runtime(provider="gemini", demo=False, api_key="", model="gemini-3.5-
 
 calls = []
 
-def post_generic_400(url, params=None, json=None, client=None):
+def post_generic_400(url, params=None, json=None, client=None, headers=None):
     calls.append(json)
     if json.get("tools"):
         return FakeResp(400, text='{"error":{"message":"Request contains an invalid argument."}}')
@@ -247,7 +247,7 @@ ok("Gemini 400 générique : repli JSON puis succès")
 
 calls.clear()
 
-def post_bad_key(url, params=None, json=None, client=None):
+def post_bad_key(url, params=None, json=None, client=None, headers=None):
     calls.append(json)
     return FakeResp(400, text='{"error":{"message":"API key not valid. Please pass a valid API key."}}')
 
@@ -271,7 +271,7 @@ config.LLM_RETRY_BASE_S = 0.01
 config.GEMINI_MAX_RETRIES = 1
 urls = []
 
-def post_503(url, params=None, json=None, client=None):
+def post_503(url, params=None, json=None, client=None, headers=None):
     urls.append(url)
     if "gemini-3.5-flash-lite" in url:
         return FakeResp(503, text="UNAVAILABLE")
@@ -297,7 +297,7 @@ ok("Gemini 503 : bascule vers gemini-3.8-flash et modèle mémorisé")
 llm.begin_audit()
 urls.clear()
 
-def post_404(url, params=None, json=None, client=None):
+def post_404(url, params=None, json=None, client=None, headers=None):
     urls.append(url)
     if "gemini-3.5-flash-lite" in url:
         return FakeResp(404, text="models/gemini-3.5-flash-lite is not found")
@@ -312,7 +312,7 @@ assert out["status"] == "ecart" and any("gemini-3.8-flash" in u for u in urls)
 ok("Gemini 404 : bascule immédiate vers le modèle suivant")
 
 for reason, needle in (("SAFETY", "sécurité"), ("MAX_TOKENS", "tronquée")):
-    original = _with_http(lambda url, params=None, json=None, client=None, reason=reason: FakeResp(200, {
+    original = _with_http(lambda url, params=None, json=None, client=None, headers=None, reason=reason: FakeResp(200, {
         "candidates": [{"finishReason": reason, "content": {"parts": []}}],
     }))
     try:
@@ -325,7 +325,7 @@ for reason, needle in (("SAFETY", "sécurité"), ("MAX_TOKENS", "tronquée")):
         _restore_http(original)
 ok("Gemini SAFETY et MAX_TOKENS : erreur française explicite")
 
-original = _with_http(lambda url, params=None, json=None, client=None: FakeResp(200, {
+original = _with_http(lambda url, params=None, json=None, client=None, headers=None: FakeResp(200, {
     "candidates": [{"content": {"parts": [{"text": "{statut:"}]}}],
 }))
 try:
@@ -478,7 +478,7 @@ class IsoClient:
         self.gate = threading.Event()
         Iso.clients.append(self)
 
-    def post(self, url, params=None, json=None):
+    def post(self, url, params=None, json=None, headers=None):
         if Iso.block_first and not self.gate.wait(3):
             raise TimeoutError("bloqué")
         if self.closed:

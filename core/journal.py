@@ -20,18 +20,19 @@ class Journal:
     def add(self, step: str, detail: str, *, actor: str = "agent", status: str = "ok",
             resources: dict | None = None, duration_ms: int | None = None,
             kind: str = "etape", title: str | None = None) -> dict:
+        from .llm import redact_obj, redact_secrets
         with self._lock:
             ev = {
                 "n": len(self.events) + 1,
                 "ts": now(),
-                "actor": actor,
+                "actor": redact_secrets(actor),
                 "step": step,
                 "status": status,
-                "detail": detail,
-                "resources": resources or {},
+                "detail": redact_secrets(detail),
+                "resources": redact_obj(resources or {}),
                 "duration_ms": duration_ms,
                 "kind": kind,
-                "title": title or step,
+                "title": redact_secrets(title or step),
             }
             self.events.append(ev)
         if self.on_event:

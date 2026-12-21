@@ -50,8 +50,8 @@ class FakeClient:
         FakeClient.last_timeout = timeout
         FakeClient.closed = False
 
-    def post(self, url, params=None, json=None):
-        return FakeClient.handler(url, params=params, json=json, timeout=FakeClient.last_timeout)
+    def post(self, url, params=None, json=None, headers=None):
+        return FakeClient.handler(url, params=params, json=json, timeout=FakeClient.last_timeout, headers=headers)
 
     def close(self):
         FakeClient.closed = True
@@ -73,8 +73,8 @@ def _run(handler, model="gemini-3.8-flash", cancel_event=None):
 assert config.LLM_TIMEOUT_S is None
 seen = []
 
-def post_ok(url, params=None, json=None, timeout=None):
-    seen.append({"json": json, "timeout": timeout, "params": params})
+def post_ok(url, params=None, json=None, timeout=None, headers=None):
+    seen.append({"json": json, "timeout": timeout, "params": params, "headers": headers or {}})
     return FakeResp(200, SUCCESS)
 
 out, usage = _run(post_ok)
@@ -94,7 +94,7 @@ old_budget = config.GEMINI_THINKING_BUDGET
 config.GEMINI_THINKING_BUDGET = 0
 calls = []
 
-def post_400(url, params=None, json=None, timeout=None):
+def post_400(url, params=None, json=None, timeout=None, headers=None):
     calls.append({"generationConfig": dict(json["generationConfig"])})
     if "thinkingConfig" in json["generationConfig"]:
         return FakeResp(400, text="Invalid JSON payload: unknown field thinkingBudget")
@@ -109,7 +109,7 @@ ok("repli automatique si le modèle refuse thinkingConfig")
 # 400 générique de flash-lite : réessai sans thinkingConfig
 calls.clear()
 
-def post_generic_400(url, params=None, json=None, timeout=None):
+def post_generic_400(url, params=None, json=None, timeout=None, headers=None):
     calls.append({
         "generationConfig": dict(json["generationConfig"]),
         "tools": json.get("tools"),
@@ -130,7 +130,7 @@ config.GEMINI_THINKING_BUDGET = old_budget
 # 400 sur tools/toolConfig : repli JSON
 calls = []
 
-def post_tools_400(url, params=None, json=None, timeout=None):
+def post_tools_400(url, params=None, json=None, timeout=None, headers=None):
     calls.append({
         "tools": json.get("tools"),
         "toolConfig": json.get("toolConfig"),
@@ -164,14 +164,15 @@ try:
     llm._gemini_call("systeme", "utilisateur", TOOL, 500, "gemini-2.5-flash")
 finally:
     httpx.Client = original
-assert seen[0]["params"]["key"] == "cle-session-ui"
+assert (seen[0].get("headers") or {}).get("x-goog-api-key") == "cle-session-ui"
+assert not (seen[0].get("params") or {}).get("key")
 config.set_runtime(api_key="")
 ok("clé API de session utilisée sans variable d'environnement")
 
 # Annulation : fermeture du client pendant un appel lent
 started = threading.Event()
 
-def post_slow(url, params=None, json=None, timeout=None):
+def post_slow(url, params=None, json=None, timeout=None, headers=None):
     started.set()
     time.sleep(2.0)
     if FakeClient.closed:
@@ -208,7 +209,7 @@ config.set_runtime(provider="gemini", model="gemini-3.8-flash", demo=False, api_
 os.environ["GEMINI_API_KEY"] = "test-key-env"
 urls = []
 
-def post_503_then_ok(url, params=None, json=None, timeout=None):
+def post_503_then_ok(url, params=None, json=None, timeout=None, headers=None):
     urls.append(url)
     if "gemini-3.8-flash" in url:
         return FakeResp(503, text="UNAVAILABLE high demand")
@@ -253,7 +254,7 @@ llm.begin_audit()
 config.set_runtime(provider="gemini", model="gemini-3.5-flash-lite", demo=False)
 urls.clear()
 
-def post_404_then_ok(url, params=None, json=None, timeout=None):
+def post_404_then_ok(url, params=None, json=None, timeout=None, headers=None):
     urls.append(url)
     if "gemini-3.5-flash-lite" in url:
         return FakeResp(404, text="models/gemini-3.5-flash-lite is not found. Please update your code")

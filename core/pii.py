@@ -190,3 +190,10 @@ class PiiSession:
 def mask_text(text: str, session: PiiSession | None = None) -> MaskingResult:
     sess = session or PiiSession()
     return sess.mask(text)
+
+
+def redact_pii(text: str) -> str:
+    """Remplace les données personnelles détectables par des jetons, sans conserver la table."""
+    if not text:
+        return text or ""
+    return PiiSession().mask(text).text

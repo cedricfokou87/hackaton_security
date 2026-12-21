@@ -28,8 +28,8 @@ class FakeClient:
     def __init__(self, timeout=None):
         self.closed = False
 
-    def post(self, url, params=None, json=None):
-        return FakeClient.handler(url, params=params, json=json)
+    def post(self, url, params=None, json=None, headers=None):
+        return FakeClient.handler(url, params=params, json=json, headers=headers)
 
     def close(self):
         self.closed = True
@@ -58,7 +58,7 @@ def _run_gemini(handler, model="gemini-3.8-flash"):
 
 calls = {"n": 0}
 
-def hard_quota(url, params=None, json=None):
+def hard_quota(url, params=None, json=None, headers=None):
     calls["n"] += 1
     return FakeResp(
         429,
@@ -85,7 +85,7 @@ ok("détection insufficient_quota et credit balance")
 from core import demo as demo_mod
 urls = []
 
-def first_quota_then_ok(url, params=None, json=None):
+def first_quota_then_ok(url, params=None, json=None, headers=None):
     urls.append(url)
     if "gemini-3.8-flash" in url:
         return FakeResp(429, text='{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded per day"}}')
@@ -105,7 +105,7 @@ assert any("gemini-3.5-flash-lite" in u for u in urls)
 assert run.rate_limit.get("x-ratelimit-remaining-requests") == "9"
 ok("chaîne Gemini : quota sur le premier modèle, succès sur le suivant")
 
-def both_quota(url, params=None, json=None):
+def both_quota(url, params=None, json=None, headers=None):
     return FakeResp(429, text='{"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded per day"}}')
 
 run = _run_gemini(both_quota, model="gemini-3.8-flash")

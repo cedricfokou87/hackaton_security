@@ -982,11 +982,14 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             text, meta = security.read_document(up, data)
         except Exception as e:
             J.add("ingestion", f"Document illisible : {e}", status="refus")
-            run.stop_reason, run.security["error"] = "document_illisible", str(e)
+            run.stop_reason, run.security["error"] = "document_illisible", llm.redact_secrets(str(e))
             return run
         up["pages"], up["chars"] = meta["pages"], len(text)
         long_note = ""
-        if len(text) >= config.LONG_DOC_CHARS:
+        if meta.get("truncated"):
+            long_note = (f" Document tronqué à {config.MAX_TEXT_CHARS} caractères "
+                         f"(longueur d'origine {meta.get('original_chars')}).")
+        elif len(text) >= config.LONG_DOC_CHARS:
             long_note = (f" Document long ({len(text)} caractères) : le texte intégral est analysé en mémoire, "
                          "sans troncature silencieuse.")
         J.add("ingestion", f"Texte extrait en mémoire : {len(text)} caractères" + (f", {meta['pages']} pages." if meta["pages"] else ".") + long_note,
@@ -1000,7 +1003,13 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
         scan = security.scan_injection(text)
         text, san = security.sanitize(text)
         run.doc_text = text
-        run.security.update(signals=scan["signals"], risk=scan["risk"], sanitize=san)
+        safe_signals = []
+        for signal in scan["signals"]:
+            row = dict(signal)
+            row["extrait"] = pii.redact_pii(str(row.get("extrait") or ""))
+            row["description"] = pii.redact_pii(str(row.get("description") or ""))
+            safe_signals.append(row)
+        run.security.update(signals=safe_signals, risk=scan["risk"], sanitize=san)
         J.add("securite", f"Analyse d'injection : risque {scan['risk']}, {len(scan['signals'])} signal(aux) ; nettoyage : "
               f"{san['invisible_removed']} invisibles, {san['control_removed']} contrôles, {san['tags_defused']} balises désarmées.",
               status="alerte" if scan["signals"] else "ok", resources={"signaux": [s["id"] for s in scan["signals"]]},
@@ -1079,8 +1088,8 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             "provider": e.provider, "model": e.model,
             "retry_after_s": e.retry_after_s, "hard_quota": e.hard_quota,
         }
-        run.security["error"] = str(e)
-        J.add("erreur", str(e), status="refus", title="Capacité d'usage / quota atteint",
+        run.security["error"] = llm.redact_secrets(str(e))
+        J.add("erreur", llm.redact_secrets(str(e)), status="refus", title="Capacité d'usage / quota atteint",
               resources=dict(run.quota_info))
         _halt(run, "quota_atteint")
         return run
@@ -1089,8 +1098,9 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             J.add("arret", "Audit arrêté par l'utilisateur.", status="refus", title="Arrêt demandé")
             _halt(run, "arrete_utilisateur")
             return run
-        J.add("erreur", f"Arrêt sur erreur : {e}", status="erreur")
-        run.security["error"] = str(e)
+        safe_err = llm.redact_secrets(str(e))
+        J.add("erreur", f"Arrêt sur erreur : {safe_err}", status="erreur")
+        run.security["error"] = safe_err
         _halt(run, "erreur_modele")
         return run
 

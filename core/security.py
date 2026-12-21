@@ -12,11 +12,34 @@ from pathlib import PurePath
 from . import config
 
 # --------------------------------------------------------------------------- vérification des uploads
-def verify_upload(filename: str, data: bytes) -> dict:
-    errors, warnings = [], []
-    safe_name = PurePath(filename.replace("\\", "/")).name
+_WIN_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+_MAX_DOCX_ENTRIES = 500
+_MAX_DOCX_UNCOMPRESSED = 50 * 1024 * 1024
+
+
+def safe_filename(filename: str) -> tuple[str, list[str]]:
+    """Nom de base sans chemin, octet nul, ni nom réservé Windows."""
+    warnings = []
+    raw = (filename or "document").replace("\\", "/")
+    raw = raw.replace("\x00", "")
+    safe_name = PurePath(raw).name or "document"
     if safe_name != filename:
         warnings.append("Le nom de fichier contenait un chemin : seul le nom de base est conservé.")
+    stem = PurePath(safe_name).stem.upper()
+    if stem in _WIN_RESERVED:
+        safe_name = f"fichier_{safe_name}"
+        warnings.append("Nom de fichier réservé sous Windows : il a été renommé.")
+    return safe_name, warnings
+
+
+def verify_upload(filename: str, data: bytes) -> dict:
+    errors, warnings = [], []
+    safe_name, name_warnings = safe_filename(filename)
+    warnings.extend(name_warnings)
     ext = PurePath(safe_name).suffix.lower()
     size = len(data)
     rep = {"filename": safe_name, "ext": ext, "size": size, "sha256": hashlib.sha256(data).hexdigest(), "kind": None}
@@ -53,20 +76,35 @@ def verify_upload(filename: str, data: bytes) -> dict:
         else:
             try:
                 with zipfile.ZipFile(io.BytesIO(data)) as z:
-                    names = z.namelist()
-                    if len(names) > 500:
+                    infos = z.infolist()
+                    names = [i.filename for i in infos]
+                    if len(infos) > _MAX_DOCX_ENTRIES:
                         errors.append("Archive DOCX suspecte (trop d'entrées).")
-                    total = sum(i.file_size for i in z.infolist())
-                    if total > 50 * 1024 * 1024 or (size and total / size > 100):
+                    if any((".." in n.replace("\\", "/").split("/")) or n.startswith(("/", "\\")) for n in names):
+                        errors.append("Archive DOCX suspecte (chemin interne non autorisé).")
+                    declared = sum(max(0, i.file_size) for i in infos)
+                    if declared > _MAX_DOCX_UNCOMPRESSED or (size and declared / size > 100):
                         errors.append("Archive DOCX suspecte (taux de décompression anormal).")
+                    if not errors:
+                        grown = 0
+                        for info in infos:
+                            with z.open(info) as fh:
+                                while True:
+                                    chunk = fh.read(64 * 1024)
+                                    if not chunk:
+                                        break
+                                    grown += len(chunk)
+                                    if grown > _MAX_DOCX_UNCOMPRESSED:
+                                        errors.append("Archive DOCX suspecte (taille décompressée excessive).")
+                                        break
+                            if errors:
+                                break
                     if "word/document.xml" not in names:
                         errors.append("DOCX invalide : word/document.xml absent.")
                     if any("vbaProject" in n for n in names):
                         errors.append("DOCX contenant des macros : refusé.")
                     if any(n.startswith("word/embeddings/") for n in names):
                         warnings.append("DOCX avec objets embarqués (ignorés).")
-                    if z.testzip() is not None:
-                        errors.append("Archive DOCX corrompue.")
             except zipfile.BadZipFile:
                 errors.append("Archive DOCX illisible.")
     else:
@@ -122,7 +160,9 @@ def read_document(upload_report: dict, data: bytes) -> tuple[str, dict]:
     if len(text.strip()) < 50:
         raise ValueError("Document trop court pour être analysé.")
     if len(text) > config.MAX_TEXT_CHARS:
-        raise ValueError(f"Document trop long ({len(text)} caractères > {config.MAX_TEXT_CHARS}).")
+        meta["truncated"] = True
+        meta["original_chars"] = len(text)
+        text = text[: config.MAX_TEXT_CHARS]
     return text, meta
 
 

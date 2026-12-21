@@ -174,6 +174,20 @@ def api_key_for(provider: str) -> str:
     return (os.getenv(env_key) or "").strip() if env_key else ""
 
 
+def require_http_base_url(url: str | None) -> str:
+    """N'accepte qu'une URL http(s) pour le fournisseur compatible OpenAI personnalisé."""
+    from .llm import LLMError
+
+    raw = (url or "").strip()
+    lowered = raw.lower()
+    if not (lowered.startswith("http://") or lowered.startswith("https://")):
+        raise LLMError(
+            "URL de base refusée : seuls les schémas http:// et https:// sont autorisés "
+            "(file://, ftp:// et javascript: sont interdits)."
+        )
+    return raw
+
+
 def base_url_for(provider: str) -> str | None:
     """URL de base : runtime pour le fournisseur personnalisé, sinon celle déclarée."""
     store = _runtime_store()

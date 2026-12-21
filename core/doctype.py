@@ -20,7 +20,8 @@ KEYWORDS = {
     "politique_confidentialite": ["politique de confidentialite", "politique de protection", "charte de protection",
                                   "avis de confidentialite", "vos droits", "cookies", "nous collectons",
                                   "protection de vos donnees", "donnees personnelles", "donnees a caractere personnel",
-                                  "informations a caractere personnel", "vie privee", "protection des donnees"],
+                                  "informations a caractere personnel", "vie privee", "protection des donnees",
+                                  "privacy policy", "personal data", "we collect", "your rights", "data protection"],
 }
 
 
@@ -57,7 +58,7 @@ def heuristic(text: str) -> dict:
     # Une politique / charte / avis l'emporte dès que le titre ou le vocabulaire d'information publique est clair
     title = _fold(text[:400])
     if any(p in title for p in ("politique de confidentialite", "politique de protection", "charte de protection",
-                                "avis de confidentialite", "politique de donnees")):
+                                "avis de confidentialite", "politique de donnees", "privacy policy", "privacy notice")):
         scores["politique_confidentialite"] = max(scores["politique_confidentialite"], 0.92)
     elif any(p in t for p in ("politique de confidentialite", "charte de protection", "avis de confidentialite")):
         scores["politique_confidentialite"] = max(scores["politique_confidentialite"], 0.70)

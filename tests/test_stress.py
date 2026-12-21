@@ -240,7 +240,7 @@ class ChaosClient:
     def __init__(self, timeout=None):
         self.closed = False
 
-    def post(self, url, params=None, json=None):
+    def post(self, url, params=None, json=None, headers=None):
         payload = json or {}
         tool = "enregistrer_constat"
         user = ""
