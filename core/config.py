@@ -60,8 +60,9 @@ def _read_timeout():
 
 
 LLM_TIMEOUT_S = _read_timeout()
-# 0 = pas de réflexion longue, pour garder les appels d'outil JSON rapides
-GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET", "0"))
+# -1 = ne pas envoyer thinkingConfig (défaut : gemini-3.5-flash-lite refuse thinkingBudget 0)
+# >= 0 = envoyer thinkingBudget uniquement si GEMINI_THINKING_BUDGET est défini explicitement
+GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET", "-1"))
 
 # Boucle d'auto-correction des citations (1 essai ciblé après un lot, pour rester rapide)
 MAX_CORRECTION_RETRIES = int(os.getenv("MAX_CORRECTION_RETRIES", "1"))

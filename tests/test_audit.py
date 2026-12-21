@@ -40,6 +40,12 @@ ok("schéma Gemini nettoyé")
 assert llm.parse_json_payload("```json\n{\"status\": \"ecart\"}\n```")["status"] == "ecart"
 msg = llm.friendly_error("gemini", 503, '{"error":{"code":503,"message":"high demand"}}')
 assert "indisponible" in msg and "high demand" in msg and "503" in msg and not msg.strip().startswith("{")
+generic = llm.friendly_error(
+    "gemini",
+    400,
+    '{"error":{"code":400,"message":"Request contains an invalid argument.","details":[{"fieldViolations":[{"field":"generation_config.thinking_config","description":"Unknown name thinkingBudget"}]}]}}',
+)
+assert "thinking_config" in generic and "thinkingBudget" in generic
 ok("erreur fournisseur reformulée en français")
 
 # PII : la loi et les titres ne sont pas des téléphones ni des noms ; une citation masquée se vérifie

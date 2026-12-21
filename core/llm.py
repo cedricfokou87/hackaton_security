@@ -57,6 +57,9 @@ def friendly_error(provider: str, status: int | None, body: str) -> str:
         err = data.get("error") if isinstance(data, dict) else None
         if isinstance(err, dict):
             detail = str(err.get("message") or err.get("status") or "")
+            extra = _gemini_details_summary(err.get("details"))
+            if extra and "request contains an invalid argument" in detail.lower():
+                detail = f"{detail} {extra}"
         elif isinstance(err, str):
             detail = err
     except json.JSONDecodeError:
@@ -72,8 +75,36 @@ def friendly_error(provider: str, status: int | None, body: str) -> str:
     base = labels.get(status or 0, f"Erreur du fournisseur {provider}.")
     prefix = f"HTTP {status} — " if status else ""
     if detail:
-        return f"{prefix}{base} Détail : {detail[:240]}"
+        return f"{prefix}{base} Détail : {detail[:400]}"
     return prefix + base
+
+
+def _gemini_details_summary(details) -> str:
+    """Résumé court de error.details pour un 400 Gemini au message générique."""
+    if not details:
+        return ""
+    items = details if isinstance(details, list) else [details]
+    bits = []
+    for item in items:
+        if isinstance(item, dict):
+            violations = item.get("fieldViolations") or item.get("field_violations") or []
+            if violations:
+                for viol in violations:
+                    if isinstance(viol, dict):
+                        field = str(viol.get("field") or "").strip()
+                        desc = str(viol.get("description") or "").strip()
+                        bits.append(": ".join(x for x in (field, desc) if x))
+                    else:
+                        bits.append(str(viol))
+            else:
+                bits.append(json.dumps(item, ensure_ascii=False))
+        else:
+            bits.append(str(item))
+    return " | ".join(b for b in bits if b)[:240]
+
+
+def _api_key_rejected(text: str) -> bool:
+    return "api key" in (text or "").lower()
 
 
 _SCHEMA_DROP = {
@@ -324,8 +355,20 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
     if use_thinking:
         payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": config.GEMINI_THINKING_BUDGET}
     r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
-    if r.status_code == 400 and use_thinking and ("thinkingConfig" in r.text or "thinkingBudget" in r.text):
+    # gemini-3.5-flash-lite renvoie un 400 générique, sans citer thinkingConfig.
+    if r.status_code == 400 and "thinkingConfig" in payload["generationConfig"] and not _api_key_rejected(r.text):
         payload["generationConfig"].pop("thinkingConfig", None)
+        r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
+    if r.status_code == 400 and not _api_key_rejected(r.text):
+        payload.pop("tools", None)
+        payload.pop("toolConfig", None)
+        payload["generationConfig"]["responseMimeType"] = "application/json"
+        schema_txt = json.dumps(schema, ensure_ascii=False)
+        payload["contents"][0]["parts"][0]["text"] = (
+            user
+            + "\n\nRéponds uniquement par un objet JSON strictement conforme à ce schéma, sans texte autour : "
+            + schema_txt
+        )
         r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
     if r.status_code >= 400:
         raise LLMError(friendly_error("gemini", r.status_code, r.text))

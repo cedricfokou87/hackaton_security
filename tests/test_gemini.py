@@ -34,6 +34,11 @@ SUCCESS = {
     "candidates": [{"content": {"parts": [{"functionCall": {"name": "enregistrer_constat", "args": {"status": "ecart"}}}]}}],
     "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 3},
 }
+SUCCESS_JSON = {
+    "candidates": [{"content": {"parts": [{"text": "{\"status\": \"ecart\"}"}]}}],
+    "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 3},
+}
+GENERIC_400 = '{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}'
 
 
 class FakeClient:
@@ -76,12 +81,17 @@ out, usage = _run(post_ok)
 assert out["status"] == "ecart" and usage["input_tokens"] == 11
 gen = seen[0]["json"]["generationConfig"]
 assert gen["maxOutputTokens"] >= 4096
-assert gen["thinkingConfig"]["thinkingBudget"] == config.GEMINI_THINKING_BUDGET
+if "GEMINI_THINKING_BUDGET" not in os.environ:
+    assert config.GEMINI_THINKING_BUDGET == -1
+if config.GEMINI_THINKING_BUDGET < 0:
+    assert "thinkingConfig" not in gen
 assert isinstance(seen[0]["timeout"], httpx.Timeout)
 assert seen[0]["timeout"].read is None
-ok("thinkingConfig transmis et aucun plafond de lecture par défaut")
+ok("appel Gemini par défaut sans thinkingConfig et aucun plafond de lecture")
 
 # HTTP 400 thinkingConfig : un seul nouvel essai
+old_budget = config.GEMINI_THINKING_BUDGET
+config.GEMINI_THINKING_BUDGET = 0
 calls = []
 
 def post_400(url, params=None, json=None, timeout=None):
@@ -92,8 +102,53 @@ def post_400(url, params=None, json=None, timeout=None):
 
 out, _ = _run(post_400)
 assert out["status"] == "ecart" and len(calls) == 2
+assert "thinkingConfig" in calls[0]["generationConfig"]
 assert "thinkingConfig" not in calls[1]["generationConfig"]
 ok("repli automatique si le modèle refuse thinkingConfig")
+
+# 400 générique de flash-lite : réessai sans thinkingConfig
+calls.clear()
+
+def post_generic_400(url, params=None, json=None, timeout=None):
+    calls.append({
+        "generationConfig": dict(json["generationConfig"]),
+        "tools": json.get("tools"),
+        "user": json["contents"][0]["parts"][0]["text"],
+    })
+    if "thinkingConfig" in json["generationConfig"]:
+        return FakeResp(400, text=GENERIC_400)
+    return FakeResp(200, SUCCESS)
+
+out, _ = _run(post_generic_400, model="gemini-3.5-flash-lite")
+assert out["status"] == "ecart" and len(calls) == 2
+assert calls[0]["generationConfig"]["thinkingConfig"]["thinkingBudget"] == 0
+assert "thinkingConfig" not in calls[1]["generationConfig"]
+assert calls[1]["tools"]
+ok("400 générique avec GEMINI_THINKING_BUDGET=0 : réessai sans thinkingConfig")
+config.GEMINI_THINKING_BUDGET = old_budget
+
+# 400 sur tools/toolConfig : repli JSON
+calls = []
+
+def post_tools_400(url, params=None, json=None, timeout=None):
+    calls.append({
+        "tools": json.get("tools"),
+        "toolConfig": json.get("toolConfig"),
+        "generationConfig": dict(json["generationConfig"]),
+        "user": json["contents"][0]["parts"][0]["text"],
+    })
+    if json.get("tools") or json.get("toolConfig"):
+        return FakeResp(400, text=GENERIC_400)
+    return FakeResp(200, SUCCESS_JSON)
+
+out, _ = _run(post_tools_400, model="gemini-3.5-flash-lite")
+assert out["status"] == "ecart" and len(calls) == 2
+assert calls[0]["tools"] and calls[0]["toolConfig"]
+assert calls[1]["tools"] is None and calls[1]["toolConfig"] is None
+assert calls[1]["generationConfig"]["responseMimeType"] == "application/json"
+assert "strictement conforme" in calls[1]["user"]
+assert '"status"' in calls[1]["user"]
+ok("400 sur tools/toolConfig : repli responseMimeType application/json")
 
 # Clé de session utilisée sans variable d'environnement
 os.environ.pop("GEMINI_API_KEY", None)
