@@ -95,6 +95,37 @@ def pending(run: AuditRun) -> list[dict]:
     return out
 
 
+def accept_all_pending(run: AuditRun, reviewer: str, comment: str = "Acceptation groupée après avertissement") -> dict:
+    """Accepte d'un coup les constats et corrections encore en attente, sans écraser une décision déjà prise."""
+    _check_editable(run)
+    who = _who(reviewer)
+    note = (comment or "").strip() or "Acceptation groupée après avertissement"
+    n_findings = n_corrections = 0
+    for item in pending(run):
+        f = _find(run, item["criterion_id"])
+        h = f["human"]
+        if item["what"] == "constat" and h["decision"] is None:
+            h.update(
+                decision="accepte", comment=note, reviewer=who, reviewed_at=now(),
+                final_status=None, final_justification=None,
+            )
+            n_findings += 1
+        elif item["what"] == "correction" and h["correction_decision"] is None and h["decision"] != "rejete":
+            h.update(
+                correction_decision="accepte", correction_text=None, correction_comment=note,
+                correction_reviewer=who, correction_reviewed_at=now(),
+            )
+            n_corrections += 1
+    refresh(run)
+    run.journal.add(
+        "revue_humaine",
+        f"Acceptation groupée par {who} : {n_findings} constat(s) et {n_corrections} correction(s).",
+        actor=f"humain:{who}",
+        resources={"constats": n_findings, "corrections": n_corrections, "commentaire": note},
+    )
+    return {"findings": n_findings, "corrections": n_corrections}
+
+
 def fingerprint(run: AuditRun) -> str:
     """Empreinte du contenu validé (constats finaux + score) : détecte toute modification ultérieure."""
     payload = [{"id": f["criterion_id"], **final_view(f), "doc": f["doc_quotes"], "law": f["law_citations"]} for f in run.findings]

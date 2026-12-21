@@ -63,6 +63,7 @@ ss.setdefault("audit_box", None)
 ss.setdefault("cancel_event", None)
 ss.setdefault("api_key_session", "")
 ss.setdefault("api_keys", {})
+ss.setdefault("confirm_accept_all", False)
 
 ICON = {"critique": "🟥", "haute": "🟧", "moyenne": "🟨", "faible": "🟩", "à qualifier": "⬜", "aucun": "✅"}
 STATUS_ICON = {"conforme": "✅", "ecart": "❌", "information_manquante": "❓", "indetermine": "⚖️", "non_applicable": "➖", "rejete": "🚫"}
@@ -116,6 +117,7 @@ def reset_session():
     ss.audit_running = False
     ss.audit_box = None
     ss.cancel_event = None
+    ss.confirm_accept_all = False
     ss.api_key_session = ""
     ss.api_keys = {}
     for key_name in list(ss.keys()):
@@ -435,6 +437,8 @@ with tab_import:
                 config.unbind_thread_runtime()
                 box["done"] = True
 
+        ss.run = None
+        ss.confirm_accept_all = False
         ss.live_events = []
         ss.cancel_event = cancel
         ss.audit_box = box
@@ -513,6 +517,31 @@ with tab_find:
         m4.metric("À traiter avant validation", len(todo))
         if run.security["risk"] in ("élevé", "modéré"):
             st.warning("⚠ Ce document contient des motifs d'injection de prompt : relisez chaque constat avec attention.")
+        if not locked and todo:
+            if st.button("⚡ Tout accepter en une fois", key="btn_accept_all_step1"):
+                ss.confirm_accept_all = True
+                st.rerun()
+            if ss.confirm_accept_all:
+                n_indet = sum(1 for f in run.findings if f.get("status") == "indetermine")
+                st.warning(
+                    f"{len(todo)} élément(s) en attente seront acceptés d'un coup. "
+                    "Cette acceptation groupée engage la responsabilité du relecteur, sans relecture individuelle de chaque constat."
+                )
+                if run.security["risk"] in ("élevé", "modéré"):
+                    st.warning("⚠ Risque d'injection de prompt : vérifiez le document avant de tout accepter.")
+                if n_indet:
+                    st.warning(f"{n_indet} constat(s) restent indéterminés : une acceptation groupée ne les tranche pas à votre place.")
+                c_ok, c_no = st.columns(2)
+                if c_ok.button("✅ Confirmer et tout accepter", type="primary", key="btn_accept_all_step2"):
+                    try:
+                        workflow.accept_all_pending(run, reviewer)
+                        ss.confirm_accept_all = False
+                        st.rerun()
+                    except workflow.WorkflowError as e:
+                        st.error(str(e))
+                if c_no.button("Annuler", key="btn_accept_all_cancel"):
+                    ss.confirm_accept_all = False
+                    st.rerun()
         f1, f2, f3 = st.columns([2, 2, 1])
         lv_filter = f1.multiselect("Gravité", list(ICON), default=[k for k in ICON if k != "aucun"])
         st_filter = f2.multiselect("Statut", [config.STATUS_LABEL[s] for s in config.STATUSES], default=[config.STATUS_LABEL[s] for s in config.STATUSES])

@@ -45,6 +45,7 @@ class AuditRun:
         self.journal = Journal()
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
         self._usage_lock = threading.Lock()
+        self._flags_lock = threading.Lock()
         self.stop_reason = None
         self.metrics = {}
         self.score = {}
@@ -483,7 +484,8 @@ def evaluate_one(run: AuditRun, c: dict, doc: str, doc_type: str, doc_label: str
     if isinstance(out, dict):
         inj = str(out.get("injection_signalee") or "")
     if inj and quote_in(inj, doc):
-        run.security["llm_flags"].append(inj)
+        with run._flags_lock:
+            run.security["llm_flags"].append(inj)
     f["correction_attempts"] = attempts
     f["self_corrected"] = bool(attempts and f.get("proof_ok"))
     f["correction_history"] = history
@@ -506,7 +508,8 @@ def evaluate_one(run: AuditRun, c: dict, doc: str, doc_type: str, doc_label: str
 def _finalize_finding(run: AuditRun, f: dict, c: dict, doc: str, out: dict | None, t0: float):
     inj = ((out or {}).get("injection_signalee") if isinstance(out, dict) else "") or ""
     if inj and quote_in(inj, doc):
-        run.security["llm_flags"].append(inj)
+        with run._flags_lock:
+            run.security["llm_flags"].append(inj)
     f["niveau"] = level_for(f, f["status"])
     changed = ""
     if f.get("status_proposed_by_model") and f["status"] != f["status_proposed_by_model"]:
@@ -594,52 +597,72 @@ def evaluate_in_batches(run: AuditRun, doc: str, doc_type: str, doc_label: str, 
             pending.append(c)
 
     size = max(1, config.EVAL_BATCH_SIZE)
-    for i in range(0, len(pending), size):
-        if cancel_event is not None and cancel_event.is_set():
-            raise AuditCancelled("Audit arrêté par l'utilisateur")
-        batch = pending[i:i + size]
-        prompt = prompts.build_batch_prompt(batch, doc, run.extraction, doc_label, _few_shot_block)
-        t0 = time.time()
-        parsed = {}
-        try:
-            out, usage = _call(run, EVAL_SYSTEM, prompt, prompts.batch_tool(), max_tokens=12000)
-            run.add_usage(usage)
-            out = llm.coerce_tool_output(out, "enregistrer_constats_lot")
-            for item in out.get("constats") or []:
-                if not isinstance(item, dict):
-                    continue
-                cid = str(item.get("criterion_id") or "")
-                if cid:
-                    parsed[cid] = item
-            run.journal.add("evaluation", f"Lot évalué : {', '.join(c['id'] for c in batch)} ({len(parsed)}/{len(batch)} constats reçus).",
-                            resources={"lot": [c["id"] for c in batch], "recus": list(parsed)},
-                            duration_ms=int((time.time() - t0) * 1000), title="Évaluation par lot")
-        except (AuditCancelled, llm.AuditCancelled):
-            raise
-        except Exception as e:
-            run.journal.add("evaluation", f"Lot en échec ({e}) : repli critère par critère.", status="alerte")
+    batches = [pending[i:i + size] for i in range(0, len(pending), size)]
+    runtime = config.get_runtime()
+    inherited_model = llm.remembered_gemini_model()
 
-        for c in batch:
+    def _eval_batch(batch):
+        config.bind_thread_runtime(runtime)
+        llm.set_remembered_gemini_model(inherited_model)
+        local = {}
+        try:
             if cancel_event is not None and cancel_event.is_set():
                 raise AuditCancelled("Audit arrêté par l'utilisateur")
-            t1 = time.time()
-            if c["id"] not in parsed:
-                done[c["id"]] = evaluate_one(run, c, doc, doc_type, doc_label)
-                continue
-            f = _finding_from_batch(c, parsed[c["id"]])
-            verify_finding(f, c, doc)
-            run.journal.add("verification", f"{c['id']} : vérification des citations — "
-                            f"{f['citations_stats']['doc_ok']}/{f['citations_stats']['doc_proposed']} document, "
-                            f"{f['citations_stats']['law_ok']}/{f['citations_stats']['law_proposed']} loi.",
-                            status="alerte" if f["verification_issues"] else "ok", kind="verification",
-                            title=f"{c['id']} — vérification des citations",
-                            resources={"criterion": c["id"], "issues": f["verification_issues"]})
-            if _needs_correction(f):
-                _correct_once(run, f, c, doc)
-            else:
-                f["correction_attempts"] = 0
-                f["self_corrected"] = False
-            done[c["id"]] = _finalize_finding(run, f, c, doc, parsed.get(c["id"]), t1)
+            prompt = prompts.build_batch_prompt(batch, doc, run.extraction, doc_label, _few_shot_block)
+            t0 = time.time()
+            parsed = {}
+            try:
+                out, usage = _call(run, EVAL_SYSTEM, prompt, prompts.batch_tool(), max_tokens=12000)
+                run.add_usage(usage)
+                out = llm.coerce_tool_output(out, "enregistrer_constats_lot")
+                for item in out.get("constats") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    cid = str(item.get("criterion_id") or "")
+                    if cid:
+                        parsed[cid] = item
+                run.journal.add("evaluation", f"Lot évalué : {', '.join(c['id'] for c in batch)} ({len(parsed)}/{len(batch)} constats reçus).",
+                                resources={"lot": [c["id"] for c in batch], "recus": list(parsed)},
+                                duration_ms=int((time.time() - t0) * 1000), title="Évaluation par lot")
+            except (AuditCancelled, llm.AuditCancelled):
+                raise
+            except Exception as e:
+                run.journal.add("evaluation", f"Lot en échec ({e}) : repli critère par critère.", status="alerte")
+
+            for c in batch:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise AuditCancelled("Audit arrêté par l'utilisateur")
+                t1 = time.time()
+                if c["id"] not in parsed:
+                    local[c["id"]] = evaluate_one(run, c, doc, doc_type, doc_label)
+                    continue
+                f = _finding_from_batch(c, parsed[c["id"]])
+                verify_finding(f, c, doc)
+                run.journal.add("verification", f"{c['id']} : vérification des citations — "
+                                f"{f['citations_stats']['doc_ok']}/{f['citations_stats']['doc_proposed']} document, "
+                                f"{f['citations_stats']['law_ok']}/{f['citations_stats']['law_proposed']} loi.",
+                                status="alerte" if f["verification_issues"] else "ok", kind="verification",
+                                title=f"{c['id']} — vérification des citations",
+                                resources={"criterion": c["id"], "issues": f["verification_issues"]})
+                if _needs_correction(f):
+                    _correct_once(run, f, c, doc)
+                else:
+                    f["correction_attempts"] = 0
+                    f["self_corrected"] = False
+                local[c["id"]] = _finalize_finding(run, f, c, doc, parsed.get(c["id"]), t1)
+            return local, llm.remembered_gemini_model()
+        finally:
+            config.unbind_thread_runtime()
+
+    if batches:
+        workers = min(len(batches), 4)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_eval_batch, batch) for batch in batches]
+            for fut in futures:
+                local, worker_model = fut.result()
+                done.update(local)
+                if worker_model:
+                    llm.set_remembered_gemini_model(worker_model)
 
     return [done[c["id"]] for c in CRITERIA]
 
@@ -874,7 +897,6 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
         run.extraction = extract(run, llm_text, label)
 
         p("Évaluation par lots de critères")
-        llm.begin_audit()
         run.findings = evaluate_in_batches(run, llm_text, run.doctype["type"], label, cancel_event)
     except (AuditCancelled, llm.AuditCancelled):
         run.stop_reason = "arrete_utilisateur"

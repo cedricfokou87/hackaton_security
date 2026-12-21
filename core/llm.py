@@ -31,8 +31,13 @@ def remembered_gemini_model() -> str | None:
     return getattr(_remembered_gemini, "model", None)
 
 
-def _remember_gemini_model(model: str | None):
+def set_remembered_gemini_model(model: str | None):
+    """Fixe le modèle Gemini mémorisé pour le thread courant."""
     _remembered_gemini.model = model
+
+
+def _remember_gemini_model(model: str | None):
+    set_remembered_gemini_model(model)
 
 
 class LLMError(RuntimeError):
