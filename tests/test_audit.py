@@ -133,4 +133,32 @@ for fmt in ("md", "json", "docx", "pdf"):
 assert export.export(run, "pdf")[0].startswith(b"%PDF")
 ok("exports MD/HTML/JSON/DOCX/PDF : Unicode conservé, HTML échappé")
 
+# Régressions d'audit : classification tolérante, journal/annulation transmis, sorties mal formées
+from core import doctype
+seen = {}
+orig_call = llm.call_tool
+
+def _spy(system, user, tool, max_tokens=4000, journal=None, cancel_event=None, **kwargs):
+    seen["journal"] = journal
+    seen["cancel"] = cancel_event
+    return {"classer_document": {"type": "inconnu", "confidence": "0.9", "rationale": None}}, {"input_tokens": 1, "output_tokens": 1}
+
+llm.call_tool = _spy
+marker = object()
+cancel = object()
+res, _ = doctype.classify("Politique de confidentialité. Nous collectons des données personnelles. Vos droits. " * 8, journal=marker, cancel_event=cancel)
+llm.call_tool = orig_call
+assert seen["journal"] is marker and seen["cancel"] is cancel
+assert res["type"] in doctype.TYPES
+assert isinstance(res["rationale"], str) and res["rationale"]
+ok("classification : journal et annulation transmis, type inconnu et confiance texte tolérés")
+
+wrapped = llm.coerce_tool_output({"enregistrer_constats_lot": {"constats": {"C01": {"statut": "INVALIDE"}}}}, "enregistrer_constats_lot")
+assert wrapped["constats"][0]["criterion_id"] == "C01"
+norm = __import__("core.prompts", fromlist=["normalize_batch_item"]).normalize_batch_item({
+    "statut": "INVALIDE", "citations_document": "extrait unique assez long", "citations_loi": [None, {"quote": "x"}], "elements_manquants": None,
+})
+assert norm["status"] == "indetermine" and norm["doc_quotes"] == ["extrait unique assez long"] and norm["elements_manquants"] == []
+ok("sorties de lot mal formées normalisées sans exception")
+
 print("\nTOUS LES TESTS D'AUDIT PASSENT")

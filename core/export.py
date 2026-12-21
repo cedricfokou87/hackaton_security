@@ -5,6 +5,7 @@ Garde-fou : AUCUN rapport n'est généré tant que le statut n'est pas « valid�
 import html
 import io
 import json
+from pathlib import Path
 
 from . import config, doctype
 from .lawindex import LAW_NAME, get as get_article
@@ -20,6 +21,51 @@ DISCLAIMER = ("Rapport d'aide à l'audit, validé par le relecteur indiqué. Les
 
 class ExportError(Exception):
     pass
+
+
+def _score_txt(value) -> str:
+    return "n/a" if value is None else str(value)
+
+
+def _status_label(status: str) -> str:
+    return config.STATUS_LABEL.get(status, status or "indetermine")
+
+
+_PDF_FONT = None
+_PDF_FONT_BOLD = None
+
+
+def _ensure_pdf_fonts() -> tuple[str, str]:
+    """Police Unicode pour le PDF ; Helvetica seulement si aucune TTF n'est disponible."""
+    global _PDF_FONT, _PDF_FONT_BOLD
+    if _PDF_FONT:
+        return _PDF_FONT, _PDF_FONT_BOLD
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    pairs = [
+        (Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")),
+        (Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"), Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")),
+    ]
+    for regular, bold in pairs:
+        if regular.exists():
+            pdfmetrics.registerFont(TTFont("AuditSans", str(regular)))
+            pdfmetrics.registerFont(TTFont("AuditSans-Bold", str(bold if bold.exists() else regular)))
+            _PDF_FONT, _PDF_FONT_BOLD = "AuditSans", "AuditSans-Bold"
+            return _PDF_FONT, _PDF_FONT_BOLD
+    _PDF_FONT, _PDF_FONT_BOLD = "Helvetica", "Helvetica-Bold"
+    return _PDF_FONT, _PDF_FONT_BOLD
+
+
+def _pdf_safe(text) -> str:
+    """Retire les glyphes absents de la police PDF pour éviter les cases vides, sans planter."""
+    raw = str(text or "").replace("✅", "[ok]").replace("\ufe0f", "")
+    font_name, _ = _ensure_pdf_fonts()
+    if font_name == "Helvetica":
+        return raw.encode("latin-1", "replace").decode("latin-1")
+    from reportlab.pdfbase import pdfmetrics
+    face = pdfmetrics.getFont(font_name).face
+    return "".join(ch if ord(ch) in face.charToGlyph or ch in "\n\t" else "?" for ch in raw)
 
 
 def build_model(run: AuditRun) -> dict:
@@ -67,7 +113,7 @@ def to_markdown(m: dict) -> str:
     L = [f"# {m['title']}", "", f"**Statut : {m['status']}** par **{m['validated_by']}** le {m['validated_at']}  ",
          f"Empreinte du contenu : `{m['fingerprint'][:16]}…`  ", f"Type de document : {m['doctype']} · Modèle : {m['model']} · Audit du {m['audited_at']}  ",
          f"Loi de référence : {m['law']}", "", f"> {m['disclaimer']}", "", "## Score global de conformité", "",
-         f"**{s['score']} / 100** — niveau {s['niveau_conformite']} (fourchette {s['min']} – {s['max']} avec les {s['undecided']} constat(s) indéterminé(s)).  ",
+         f"**{_score_txt(s['score'])} / 100** — niveau {s['niveau_conformite'] or 'n/a'} (fourchette {_score_txt(s['min'])} – {_score_txt(s['max'])} avec les {s['undecided']} constat(s) indéterminé(s)).  ",
          f"*Méthode : {s['method']}*", "", "## Synthèse par niveau de gravité", ""]
     L += [f"- {k} : **{v}**" for k, v in sorted(m["counts_by_level"].items(), key=lambda kv: LEVEL_ORDER.get(kv[0], 9))] or ["- Aucun point à traiter."]
     if m["security"]["signals"] or m["security"]["llm_flags"]:
@@ -77,7 +123,7 @@ def to_markdown(m: dict) -> str:
             L.append(f"- [{sg['gravite']}] {sg['description']} (ligne {sg['ligne']}) : « {sg['extrait']} »")
     L += ["", "## Vulnérabilités et corrections (par gravité)", ""]
     for i in m["todo"]:
-        L += [f"### {i['id']} — {i['label']}", f"**Statut : {config.STATUS_LABEL[i['status']]}** · Gravité : **{i['niveau']}** · "
+        L += [f"### {i['id']} — {i['label']}", f"**Statut : {_status_label(i['status'])}** · Gravité : **{i['niveau']}** · "
               f"{'Bonne pratique (non contraignant)' if i['nature'] == 'bonne_pratique' else 'Exigence légale'}"]
         hu = i["human"]
         L.append(f"*Contrôle humain : {hu['decision']} par {hu['reviewer']}" + (f" — {hu['comment']}" if hu["comment"] else "") + "*")
@@ -98,7 +144,7 @@ def to_markdown(m: dict) -> str:
             L.append(f"⚠ {w}")
         if i["proof_warnings"]:
             L.append("")
-    L += ["## Critères conformes ou non applicables", ""] + [f"- {i['id']} {i['label']} : {config.STATUS_LABEL[i['status']]}" for i in m["ok"]]
+    L += ["## Critères conformes ou non applicables", ""] + [f"- {i['id']} {i['label']} : {_status_label(i['status'])}" for i in m["ok"]]
     if m["dropped"]:
         L += ["", "## Constats écartés par le relecteur", ""]
         L += [f"- {i['id']} {i['label']} : {i['human']['comment']} ({i['human']['reviewer']})" for i in m["dropped"]]
@@ -116,8 +162,8 @@ def to_html(m: dict) -> str:
     body = [f"<h1>{esc(m['title'])}</h1>",
             f"<p><b>Statut : {m['status']}</b> par <b>{esc(m['validated_by'])}</b> le {esc(m['validated_at'])}<br>Empreinte : <code>{m['fingerprint'][:16]}…</code><br>"
             f"Type : {esc(m['doctype'])} · Modèle : {esc(m['model'])}<br>{esc(m['law'])}</p>", f"<blockquote>{esc(m['disclaimer'])}</blockquote>",
-            f"<h2>Score global</h2><p class='score'>{m['score']['score']} / 100 — {esc(str(m['score']['niveau_conformite']))} "
-            f"(fourchette {m['score']['min']} – {m['score']['max']})</p><p><small>{esc(m['score']['method'])}</small></p>"]
+            f"<h2>Score global</h2><p class='score'>{esc(_score_txt(m['score']['score']))} / 100 — {esc(str(m['score']['niveau_conformite'] or 'n/a'))} "
+            f"(fourchette {esc(_score_txt(m['score']['min']))} – {esc(_score_txt(m['score']['max']))})</p><p><small>{esc(m['score']['method'])}</small></p>"]
     if m["security"]["signals"]:
         body.append("<h2>Signalements de sécurité du document</h2><ul>" + "".join(
             f"<li>[{esc(s['gravite'])}] {esc(s['description'])} (ligne {s['ligne']}) : « {esc(s['extrait'])} »</li>" for s in m["security"]["signals"]) + "</ul>")
@@ -125,7 +171,7 @@ def to_html(m: dict) -> str:
     for i in m["todo"]:
         c = col.get(i["niveau"], "#333")
         body.append(f"<div class='f'><h3>{i['id']} — {esc(i['label'])} <span class='lv' style='background:{c}'>{esc(i['niveau'])}</span></h3>"
-                    f"<p><b>{esc(config.STATUS_LABEL[i['status']])}</b> · contrôle : {esc(str(i['human']['decision']))} par {esc(str(i['human']['reviewer']))}</p><p>{esc(i['justification'])}</p>")
+                    f"<p><b>{esc(_status_label(i['status']))}</b> · contrôle : {esc(str(i['human']['decision']))} par {esc(str(i['human']['reviewer']))}</p><p>{esc(i['justification'])}</p>")
         for q in i["doc_quotes"]:
             body.append(f"<blockquote class='d'><small>Document</small><br>{esc(q)}</blockquote>")
         for x in i["law"]:
@@ -135,7 +181,7 @@ def to_html(m: dict) -> str:
         for w in i["proof_warnings"]:
             body.append(f"<p class='w'>⚠ {esc(w)}</p>")
         body.append("</div>")
-    body.append("<h2>Conformes / non applicables</h2><ul>" + "".join(f"<li>{i['id']} {esc(i['label'])} : {esc(config.STATUS_LABEL[i['status']])}</li>" for i in m["ok"]) + "</ul>")
+    body.append("<h2>Conformes / non applicables</h2><ul>" + "".join(f"<li>{i['id']} {esc(i['label'])} : {esc(_status_label(i['status']))}</li>" for i in m["ok"]) + "</ul>")
     body.append("<h2>Journal de décision de l'agent</h2><table><tr><th>#</th><th>UTC</th><th>Acteur</th><th>Étape</th><th>Détail</th></tr>" + "".join(
         f"<tr><td>{e['n']}</td><td>{esc(e['ts'])}</td><td>{esc(e['actor'])}</td><td>{esc(e['step'])}</td><td>{esc(e['detail'])}</td></tr>" for e in m["journal"]) + "</table>")
     css = ("body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#1a1a1a}.f{border:1px solid #ddd;border-radius:8px;padding:.5rem 1rem;margin:1rem 0}"
@@ -158,7 +204,7 @@ def to_docx(m: dict) -> bytes:
     d.add_paragraph(m["disclaimer"]).italic = True
     s = m["score"]
     d.add_heading("Score global de conformité", 1)
-    d.add_paragraph(f"{s['score']} / 100 — niveau {s['niveau_conformite']} (fourchette {s['min']} – {s['max']})")
+    d.add_paragraph(f"{_score_txt(s['score'])} / 100 — niveau {s['niveau_conformite'] or 'n/a'} (fourchette {_score_txt(s['min'])} – {_score_txt(s['max'])})")
     d.add_paragraph(s["method"])
     if m["security"]["signals"]:
         d.add_heading("Signalements de sécurité du document", 1)
@@ -167,7 +213,7 @@ def to_docx(m: dict) -> bytes:
     d.add_heading("Vulnérabilités et corrections", 1)
     for i in m["todo"]:
         d.add_heading(f"{i['id']} — {i['label']} [{i['niveau']}]", 2)
-        d.add_paragraph(f"Statut : {config.STATUS_LABEL[i['status']]} · contrôle humain : {i['human']['decision']} par {i['human']['reviewer']}")
+        d.add_paragraph(f"Statut : {_status_label(i['status'])} · contrôle humain : {i['human']['decision']} par {i['human']['reviewer']}")
         d.add_paragraph(i["justification"])
         for q in i["doc_quotes"]:
             d.add_paragraph(f"Document : « {q} »", style="Intense Quote")
@@ -181,7 +227,7 @@ def to_docx(m: dict) -> bytes:
             d.add_paragraph(f"⚠ {w}")
     d.add_heading("Critères conformes ou non applicables", 1)
     for i in m["ok"]:
-        d.add_paragraph(f"{i['id']} {i['label']} : {config.STATUS_LABEL[i['status']]}", style="List Bullet")
+        d.add_paragraph(f"{i['id']} {i['label']} : {_status_label(i['status'])}", style="List Bullet")
     d.add_heading("Annexe — Journal de décision de l'agent", 1)
     t = d.add_table(rows=1, cols=4)
     t.style = "Light Grid"
@@ -204,15 +250,19 @@ def to_pdf(m: dict) -> bytes:
     from reportlab.lib.units import cm
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
+    font, font_bold = _ensure_pdf_fonts()
     ss = getSampleStyleSheet()
-    q = ParagraphStyle("q", parent=ss["BodyText"], leftIndent=14, textColor="#333333", fontSize=9)
-    sm = ParagraphStyle("sm", parent=ss["BodyText"], fontSize=8)
-    E = lambda t: escape(str(t))
+    for style_name in ("Title", "Heading1", "Heading3", "BodyText"):
+        ss[style_name].fontName = font_bold if style_name != "BodyText" else font
+    q = ParagraphStyle("q", parent=ss["BodyText"], leftIndent=14, textColor="#333333", fontSize=9, fontName=font)
+    sm = ParagraphStyle("sm", parent=ss["BodyText"], fontSize=8, fontName=font)
+    E = lambda t: escape(_pdf_safe(t))
+    fp = str(m.get("fingerprint") or "")[:16]
     S = [Paragraph(E(m["title"]), ss["Title"]),
-         Paragraph(f"<b>Statut : {m['status']}</b> par <b>{E(m['validated_by'])}</b> le {E(m['validated_at'])}<br/>Empreinte : {m['fingerprint'][:16]}…<br/>"
+         Paragraph(f"<b>Statut : {E(m['status'])}</b> par <b>{E(m['validated_by'])}</b> le {E(m['validated_at'])}<br/>Empreinte : {E(fp)}…<br/>"
                    f"Type : {E(m['doctype'])} · Modèle : {E(m['model'])}<br/>{E(m['law'])}", ss["BodyText"]),
          Spacer(1, 6), Paragraph(f"<i>{E(m['disclaimer'])}</i>", sm), Paragraph("Score global de conformité", ss["Heading1"]),
-         Paragraph(f"<b>{m['score']['score']} / 100</b> — niveau {E(m['score']['niveau_conformite'])} (fourchette {m['score']['min']} – {m['score']['max']})", ss["BodyText"]),
+         Paragraph(f"<b>{E(_score_txt(m['score']['score']))} / 100</b> — niveau {E(m['score']['niveau_conformite'] or 'n/a')} (fourchette {E(_score_txt(m['score']['min']))} – {E(_score_txt(m['score']['max']))})", ss["BodyText"]),
          Paragraph(E(m["score"]["method"]), sm)]
     if m["security"]["signals"]:
         S.append(Paragraph("Signalements de sécurité du document", ss["Heading1"]))
@@ -220,7 +270,7 @@ def to_pdf(m: dict) -> bytes:
     S.append(Paragraph("Vulnérabilités et corrections", ss["Heading1"]))
     for i in m["todo"]:
         S += [Paragraph(f"{i['id']} — {E(i['label'])} [{E(i['niveau'])}]", ss["Heading3"]),
-              Paragraph(f"<b>{E(config.STATUS_LABEL[i['status']])}</b> · contrôle : {E(i['human']['decision'])} par {E(i['human']['reviewer'])}", sm),
+              Paragraph(f"<b>{E(_status_label(i['status']))}</b> · contrôle : {E(i['human']['decision'])} par {E(i['human']['reviewer'])}", sm),
               Paragraph(E(i["justification"]), ss["BodyText"])]
         S += [Paragraph(f"<b>Document :</b> « {E(x)} »", q) for x in i["doc_quotes"]]
         S += [Paragraph(f"<b>Art. {E(x['article'])}</b> ({E(x['theme'])}) : « {E(x['quote'])} »", q) for x in i["law"]]
@@ -228,7 +278,7 @@ def to_pdf(m: dict) -> bytes:
             S.append(Paragraph(f"<b>Correction proposée :</b> {E(i['correction'])}", ss["BodyText"]))
         S += [Paragraph(f"! {E(w)}", sm) for w in i["proof_warnings"]]
     S.append(Paragraph("Critères conformes ou non applicables", ss["Heading1"]))
-    S += [Paragraph(f"• {i['id']} {E(i['label'])} : {E(config.STATUS_LABEL[i['status']])}", sm) for i in m["ok"]]
+    S += [Paragraph(f"• {i['id']} {E(i['label'])} : {E(_status_label(i['status']))}", sm) for i in m["ok"]]
     S.append(Paragraph("Annexe — Journal de décision de l'agent", ss["Heading1"]))
     S += [Paragraph(f"{e['n']}. {E(e['ts'])} · {E(e['actor'])} · {E(e['step'])} — {E(e['detail'])}", sm) for e in m["journal"]]
     buf = io.BytesIO()

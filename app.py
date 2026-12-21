@@ -62,6 +62,7 @@ ss.setdefault("audit_running", False)
 ss.setdefault("audit_box", None)
 ss.setdefault("cancel_event", None)
 ss.setdefault("api_key_session", "")
+ss.setdefault("api_keys", {})
 
 ICON = {"critique": "🟥", "haute": "🟧", "moyenne": "🟨", "faible": "🟩", "à qualifier": "⬜", "aucun": "✅"}
 STATUS_ICON = {"conforme": "✅", "ecart": "❌", "information_manquante": "❓", "indetermine": "⚖️", "non_applicable": "➖", "rejete": "🚫"}
@@ -116,8 +117,10 @@ def reset_session():
     ss.audit_box = None
     ss.cancel_event = None
     ss.api_key_session = ""
-    if "api_key_input" in ss:
-        ss.api_key_input = ""
+    ss.api_keys = {}
+    for key_name in list(ss.keys()):
+        if str(key_name).startswith("api_key_input"):
+            ss[key_name] = ""
     config.set_runtime(provider=None, model=None, demo=None, pii=True, api_key="")
 
 
@@ -203,18 +206,21 @@ with st.sidebar:
             "gemini": "GEMINI_API_KEY",
             "groq": "GROQ_API_KEY",
         }
+        key_widget = f"api_key_input_{provider}"
         typed = st.text_input(
             f"Clé API {provider_labels[provider]} ({key_names[provider]})",
             type="password",
-            key="api_key_input",
+            key=key_widget,
             help="Conservée uniquement dans la mémoire de cette session. Jamais écrite sur disque.",
         )
         if st.button("Effacer la clé", width="stretch"):
-            ss.api_key_input = ""
+            ss[key_widget] = ""
+            ss.api_keys[provider] = ""
             ss.api_key_session = ""
             config.set_runtime(api_key="")
             st.rerun()
-        ss.api_key_session = typed or ""
+        ss.api_keys[provider] = typed or ""
+        ss.api_key_session = ss.api_keys.get(provider) or ""
         if not (ss.api_key_session or config.provider_has_key(provider)):
             st.warning(f"Clé absente pour {provider_labels[provider]}. Saisissez-la ci-dessus ou activez le Mode Démo.")
     pii_on = st.toggle("Pseudonymiser les données personnelles avant l'envoi au modèle", value=True,
@@ -301,6 +307,7 @@ with tab_import:
             ss.audit_running = False
             new = box.get("run")
             if new is None:
+                ss.live_events = list(box.get("events") or [])
                 st.error(box.get("error") or "Audit interrompu.")
             else:
                 ss.run = new
@@ -318,7 +325,7 @@ with tab_import:
                 if ss.cancel_event is not None:
                     ss.cancel_event.set()
                 from core import llm as llm_mod
-                llm_mod.request_cancel()
+                llm_mod.request_cancel(ss.cancel_event)
                 st.warning("Arrêt demandé. L'appel en cours est interrompu.")
 
             @st.fragment(run_every=0.5)
@@ -352,6 +359,10 @@ with tab_import:
             _poll_audit()
 
     if st.button("▶ Lancer l'audit", type="primary", disabled=not can_run):
+        if ss.cancel_event is not None:
+            ss.cancel_event.set()
+            from core import llm as llm_mod
+            llm_mod.request_cancel(ss.cancel_event)
         # Automatique : ne jamais imposer le type du manifeste. Le type n'est forcé que si l'utilisateur le choisit.
         forced = None if type_choice == "Automatique" else type_choice.split(" — ")[0]
         if up is not None:
@@ -426,7 +437,7 @@ with tab_import:
                 st.warning("Pseudonymisation désactivée pour cet audit.")
         if run.doctype:
             st.markdown("#### Type de document identifié")
-            st.write(f"**{doctype.TYPES[run.doctype['type']]}** — confiance {run.doctype['confidence']:.0%} ({run.doctype['method']}). {run.doctype['rationale']}")
+            st.write(f"**{doctype.TYPES.get(run.doctype.get('type'), run.doctype.get('type') or 'inconnu')}** — confiance {float(run.doctype.get('confidence') or 0):.0%} ({run.doctype.get('method') or '?'}). {run.doctype.get('rationale') or ''}")
         st.caption(f"Moteur : {getattr(run, 'provider', '?')} · {getattr(run, 'model', '?')}"
                    + (" · Mode Démo" if getattr(run, "demo", False) else ""))
 
@@ -434,9 +445,18 @@ with tab_import:
 with tab_reason:
     st.subheader("Raisonnement de l'agent en temps réel")
     st.caption("Chaque étape, outil, recherche dans la loi, réessai et auto-correction est journalisé avec horodatage, acteur et durée.")
-    run = ss.run
-    events = (run.journal.to_list() if run else ss.live_events) or []
-    render_reasoning(events, expanded_live=False)
+    if ss.audit_running and ss.audit_box is not None:
+        @st.fragment(run_every=0.5)
+        def _live_reason_tab():
+            current = ss.audit_box or {}
+            render_reasoning(list(current.get("events") or []), expanded_live=True)
+            if current.get("done"):
+                _rerun_app()
+        _live_reason_tab()
+    else:
+        run = ss.run
+        events = (run.journal.to_list() if run else None) or ss.live_events or list((ss.audit_box or {}).get("events") or [])
+        render_reasoning(events, expanded_live=False)
 
 # --------------------------------------------------------------------------- 3. constats
 with tab_find:
@@ -459,7 +479,7 @@ with tab_find:
         st_filter = f2.multiselect("Statut", [config.STATUS_LABEL[s] for s in config.STATUSES], default=[config.STATUS_LABEL[s] for s in config.STATUSES])
         only_todo = f3.checkbox("Seulement à traiter")
         order = {k: i for i, k in enumerate(["critique", "haute", "moyenne", "faible", "à qualifier", "aucun"])}
-        rows = sorted(run.findings, key=lambda f: (order[final_view(f)["niveau"]], f["criterion_id"]))
+        rows = sorted(run.findings, key=lambda f: (order.get(final_view(f)["niveau"], 9), f["criterion_id"]))
         for f in rows:
             v = final_view(f)
             if v["niveau"] not in lv_filter or config.STATUS_LABEL.get(v["status"], v["status"]) not in st_filter + [config.STATUS_LABEL["rejete"]]:
@@ -470,7 +490,7 @@ with tab_find:
             h = f["human"]
             badge = "✋" if is_todo else ("👤" if h["decision"] else "")
             extra = " · auto-corrigé" if f.get("self_corrected") else ""
-            title = f"{ICON[v['niveau']]} {f['criterion_id']} · {f['label']} — {STATUS_ICON.get(v['status'], '')} {config.STATUS_LABEL[v['status']]} · gravité {v['niveau']} {badge}{extra}"
+            title = f"{ICON.get(v['niveau'], '⬜')} {f['criterion_id']} · {f['label']} — {STATUS_ICON.get(v['status'], '')} {config.STATUS_LABEL.get(v['status'], v['status'])} · gravité {v['niveau']} {badge}{extra}"
             with st.expander(title, expanded=False):
                 st.caption(("Bonne pratique (non contraignant)" if f["nature"] == "bonne_pratique" else "Exigence légale") +
                            f" · articles fournis à l'agent : {', '.join(f['articles_provided'])}")
@@ -486,8 +506,8 @@ with tab_find:
                 if f["law_citations"]:
                     st.markdown("**Source(s) légale(s) vérifiée(s) par le code**")
                     for c in f["law_citations"]:
-                        a = lawindex.get(c["article"])
-                        st.markdown(f"> **Art. {c['article']}** — {a['theme']} · *{a['titre']}*  \n> {c['quote']}")
+                        a = lawindex.get(c["article"]) or {}
+                        st.markdown(f"> **Art. {c['article']}** — {a.get('theme') or ''} · *{a.get('titre') or ''}*  \n> {c['quote']}")
                 if f["sanctions"]:
                     st.caption("Exposition aux sanctions : " + ", ".join(f"art. {s}" for s in f["sanctions"]))
                 for w in f["verification_issues"]:
@@ -496,7 +516,7 @@ with tab_find:
                     st.caption(f"Boucle d'auto-correction : {f['correction_attempts']} tentative(s)"
                                + (" · réussie" if f.get("self_corrected") else " · repli éventuel en indéterminé"))
                 if f.get("status_proposed_by_model") and f["status_proposed_by_model"] != f["status"]:
-                    st.caption(f"Le modèle proposait « {config.STATUS_LABEL[f['status_proposed_by_model']]} » ; statut retenu : « {config.STATUS_LABEL[f['status']]} ».")
+                    st.caption(f"Le modèle proposait « {config.STATUS_LABEL.get(f['status_proposed_by_model'], f['status_proposed_by_model'])} » ; statut retenu : « {config.STATUS_LABEL.get(f['status'], f['status'])} ».")
                 if f.get("correction"):
                     st.markdown("**Aperçu avant / après de la correction proposée**")
                     before = (f["doc_quotes"][0] if f.get("doc_quotes") else "*(aucun passage actuel — information manquante dans le document)*")

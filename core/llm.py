@@ -140,10 +140,97 @@ def parse_json_payload(text: str):
     return json.loads(raw)
 
 
-def request_cancel():
-    """Ferme le client HTTP actif pour interrompre un appel Gemini en cours."""
+def as_str_list(value) -> list[str]:
+    """Ramène une citation ou une liste éventuellement mal typée à une liste de chaînes."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        out = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                out.append(item)
+            elif isinstance(item, (int, float)):
+                out.append(str(item))
+        return out
+    return []
+
+
+def coerce_status(value) -> str:
+    status = str(value or "").strip()
+    return status if status in config.STATUSES else "indetermine"
+
+
+def coerce_tool_output(out, tool_name: str = ""):
+    """Déballe une sortie d'outil : liste, enveloppe {nom_outil: {...}}, ou objet."""
+    if isinstance(out, str):
+        try:
+            out = parse_json_payload(out)
+        except json.JSONDecodeError as e:
+            raise LLMError("La réponse structurée du modèle est incomplète ou tronquée. Relancez l'audit.") from e
+    if isinstance(out, list):
+        dicts = [x for x in out if isinstance(x, dict)]
+        if tool_name == "enregistrer_constats_lot":
+            return {"constats": dicts}
+        if len(dicts) == 1:
+            out = dicts[0]
+        else:
+            raise LLMError("Le modèle a renvoyé une liste au lieu d'un objet structuré.")
+    if not isinstance(out, dict):
+        raise LLMError("Le modèle n'a pas renvoyé de sortie structurée.")
+    if tool_name and isinstance(out.get(tool_name), dict):
+        inner = out[tool_name]
+        if len(out) == 1 or not any(k in out for k in ("type", "status", "statut", "constats", "finalites")):
+            out = inner
+    elif tool_name and isinstance(out.get(tool_name), list) and tool_name == "enregistrer_constats_lot":
+        out = {"constats": [x for x in out[tool_name] if isinstance(x, dict)]}
+    elif len(out) == 1:
+        only_key, only_val = next(iter(out.items()))
+        if isinstance(only_val, dict) and only_key in {
+            "classer_document", "enregistrer_extraction", "enregistrer_constat", "enregistrer_constats_lot", "result", "output",
+        }:
+            out = only_val
+        elif isinstance(only_val, list) and tool_name == "enregistrer_constats_lot":
+            out = {"constats": [x for x in only_val if isinstance(x, dict)]}
+    if tool_name == "enregistrer_constats_lot" and not isinstance(out.get("constats"), list):
+        if isinstance(out.get("constats"), dict):
+            items = []
+            for cid, item in out["constats"].items():
+                if isinstance(item, dict):
+                    row = dict(item)
+                    row.setdefault("criterion_id", cid)
+                    items.append(row)
+            out = {"constats": items}
+        else:
+            out = {"constats": []}
+    return out
+
+
+def gemini_block_reason(data: dict) -> str | None:
+    """Message français si Gemini a bloqué ou tronqué la réponse."""
+    feedback = data.get("promptFeedback") or {}
+    block = str(feedback.get("blockReason") or "").upper()
+    reasons = [str(c.get("finishReason") or "").upper() for c in (data.get("candidates") or []) if isinstance(c, dict)]
+    if block in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "OTHER"} or "SAFETY" in reasons:
+        return "Gemini a bloqué la réponse pour motif de sécurité. Reformulez ou relancez l'audit."
+    if "MAX_TOKENS" in reasons:
+        return "La réponse Gemini a été tronquée (limite de jetons). Relancez l'audit ou réduisez le lot."
+    if "RECITATION" in reasons:
+        return "Gemini a interrompu la réponse (récitation). Relancez l'audit."
+    return None
+
+
+_http_by_event: dict[int, Any] = {}
+
+
+def request_cancel(cancel_event=None):
+    """Ferme le client HTTP de cet audit uniquement, pour ne pas couper un audit suivant."""
     with _http_lock:
-        client = _active_http
+        if cancel_event is None:
+            client = _active_http
+        else:
+            client = _http_by_event.get(id(cancel_event))
     if client is not None:
         try:
             client.close()
@@ -153,7 +240,7 @@ def request_cancel():
 
 def _check_cancel(cancel_event):
     if cancel_event is not None and cancel_event.is_set():
-        request_cancel()
+        request_cancel(cancel_event)
         raise AuditCancelled("Audit arrêté par l'utilisateur")
 
 
@@ -197,6 +284,7 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
         except Exception as e:
             last = e
             if cancel_event is not None and cancel_event.is_set():
+                request_cancel(cancel_event)
                 raise AuditCancelled("Audit arrêté par l'utilisateur") from e
             transient = _is_transient(e)
             if journal is not None:
@@ -220,7 +308,8 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
     raise LLMError(f"Échec de l'appel au modèle après {attempts} tentative(s) : {last}") from last
 
 
-def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: str):
+def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: str, cancel_event=None):
+    _check_cancel(cancel_event)
     key = config.api_key_for("anthropic")
     cache_key = _cache_key("anthropic", key)
     if cache_key not in _clients:
@@ -234,14 +323,18 @@ def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: 
         tool_choice={"type": "tool", "name": tool["name"]},
         messages=[{"role": "user", "content": user}],
     )
+    _check_cancel(cancel_event)
     usage = {"input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens}
+    if getattr(resp, "stop_reason", None) == "max_tokens":
+        raise LLMError("La réponse Anthropic a été tronquée (limite de jetons). Relancez l'audit.")
     for block in resp.content:
         if block.type == "tool_use":
             return block.input, usage
     raise LLMError("Le modèle Anthropic n'a pas renvoyé de sortie structurée.")
 
 
-def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int, model: str, *, groq: bool = False):
+def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int, model: str, *, groq: bool = False, cancel_event=None):
+    _check_cancel(cancel_event)
     import os
     provider = "groq" if groq else "openai"
     key = config.api_key_for(provider)
@@ -272,11 +365,15 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
         tools=[fn],
         tool_choice={"type": "function", "function": {"name": tool["name"]}},
     )
+    _check_cancel(cancel_event)
     usage_raw = resp.usage
     usage = {
         "input_tokens": getattr(usage_raw, "prompt_tokens", 0) or 0,
         "output_tokens": getattr(usage_raw, "completion_tokens", 0) or 0,
     }
+    finish = getattr(resp.choices[0], "finish_reason", None) if resp.choices else None
+    if finish == "length":
+        raise LLMError("La réponse du modèle a été tronquée (limite de jetons). Relancez l'audit.")
     choice = resp.choices[0].message
     if choice.tool_calls:
         raw = choice.tool_calls[0].function.arguments
@@ -302,6 +399,8 @@ def _gemini_post(url: str, api_key: str, payload: dict, cancel_event=None):
     client = httpx.Client(timeout=_httpx_timeout())
     with _http_lock:
         _active_http = client
+        if cancel_event is not None:
+            _http_by_event[id(cancel_event)] = client
     stop = threading.Event()
 
     def _watch():
@@ -328,6 +427,8 @@ def _gemini_post(url: str, api_key: str, payload: dict, cancel_event=None):
         with _http_lock:
             if _active_http is client:
                 _active_http = None
+            if cancel_event is not None and _http_by_event.get(id(cancel_event)) is client:
+                _http_by_event.pop(id(cancel_event), None)
         try:
             client.close()
         except Exception:
@@ -378,21 +479,38 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
         "input_tokens": usage_meta.get("promptTokenCount", 0),
         "output_tokens": usage_meta.get("candidatesTokenCount", 0),
     }
+    parsed = None
     for cand in data.get("candidates") or []:
+        if not isinstance(cand, dict):
+            continue
         for part in (cand.get("content") or {}).get("parts") or []:
+            if not isinstance(part, dict):
+                continue
             fc = part.get("functionCall")
             if fc and fc.get("name") == tool["name"]:
                 args = fc.get("args") or {}
                 if isinstance(args, str):
-                    args = json.loads(args)
-                return args, usage
+                    try:
+                        args = parse_json_payload(args)
+                    except json.JSONDecodeError as e:
+                        raise LLMError("La réponse structurée de Gemini est incomplète ou tronquée. Relancez l'audit.") from e
+                parsed = args
+                break
             if part.get("thought"):
                 continue
             if part.get("text"):
                 try:
-                    return parse_json_payload(part["text"]), usage
+                    parsed = parse_json_payload(part["text"])
+                    break
                 except json.JSONDecodeError:
                     continue
+        if parsed is not None:
+            break
+    if parsed is not None:
+        return parsed, usage
+    blocked = gemini_block_reason(data if isinstance(data, dict) else {})
+    if blocked:
+        raise LLMError(blocked)
     raise LLMError("Gemini n'a pas renvoyé de sortie structurée.")
 
 
@@ -436,7 +554,7 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                 resources={"outil": tool["name"], "fournisseur": "demo", "modele": model},
                 duration_ms=int((time.time() - t0) * 1000),
             )
-        return out, usage
+        return coerce_tool_output(out, tool.get("name") or ""), usage
 
     if not config.provider_has_key(provider) and provider != "demo":
         raise LLMError(
@@ -483,11 +601,11 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
     else:
         def _invoke():
             if provider == "anthropic":
-                return _anthropic_call(system, user, tool, max_tokens, model)
+                return _anthropic_call(system, user, tool, max_tokens, model, cancel_event=cancel_event)
             if provider == "openai":
-                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=False)
+                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=False, cancel_event=cancel_event)
             if provider == "groq":
-                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=True)
+                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=True, cancel_event=cancel_event)
             raise LLMError(f"Fournisseur inconnu : {provider}")
 
         out, usage = _with_retry(_invoke, journal=journal, label=f"{provider}/{tool['name']}", cancel_event=cancel_event)
@@ -502,4 +620,4 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                        "jetons_entree": usage.get("input_tokens"), "jetons_sortie": usage.get("output_tokens")},
             duration_ms=int((time.time() - t0) * 1000),
         )
-    return out, usage
+    return coerce_tool_output(out, tool.get("name") or ""), usage

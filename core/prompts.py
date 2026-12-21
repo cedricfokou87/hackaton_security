@@ -73,19 +73,29 @@ N'omets aucun criterion_id du lot.
 
 def normalize_batch_item(item: dict) -> dict:
     """Ramène un constat de lot au format interne du pipeline."""
+    from .llm import as_str_list, coerce_status
+
+    if not isinstance(item, dict):
+        item = {}
     law = item.get("citations_loi") or item.get("law_citations") or []
+    if isinstance(law, dict):
+        law = [law]
+    if not isinstance(law, list):
+        law = []
     norm_law = []
     for cit in law:
         if isinstance(cit, dict):
-            norm_law.append({"article": str(cit.get("article", "")), "quote": cit.get("quote", "")})
+            quote = cit.get("quote", "")
+            norm_law.append({"article": str(cit.get("article") or ""), "quote": quote if isinstance(quote, str) else ""})
+    status = coerce_status(item.get("statut") or item.get("status"))
     return {
-        "status": item.get("statut") or item.get("status") or "indetermine",
-        "justification": item.get("resume") or item.get("justification") or "",
-        "doc_quotes": item.get("citations_document") or item.get("doc_quotes") or [],
+        "status": status,
+        "justification": str(item.get("resume") or item.get("justification") or ""),
+        "doc_quotes": as_str_list(item.get("citations_document") if item.get("citations_document") is not None else item.get("doc_quotes")),
         "law_citations": norm_law,
-        "correction": item.get("proposition_apres") or item.get("recommandation") or item.get("correction") or "",
-        "elements_manquants": item.get("elements_manquants") or [],
-        "ambiguite_juridique": item.get("ambiguite_juridique") or "",
-        "injection_signalee": item.get("injection_signalee") or "",
-        "extrait_avant": item.get("extrait_avant") or "",
+        "correction": str(item.get("proposition_apres") or item.get("recommandation") or item.get("correction") or ""),
+        "elements_manquants": as_str_list(item.get("elements_manquants")),
+        "ambiguite_juridique": str(item.get("ambiguite_juridique") or ""),
+        "injection_signalee": str(item.get("injection_signalee") or ""),
+        "extrait_avant": str(item.get("extrait_avant") or ""),
     }

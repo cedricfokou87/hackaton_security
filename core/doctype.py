@@ -83,14 +83,25 @@ def calibrated_confidence(scores: dict, best: str) -> float:
     return round(min(0.94, max(0.40, conf)), 2)
 
 
-def classify(text: str):
+def classify(text: str, journal=None, cancel_event=None):
     """Retourne (résultat, usage)."""
     h = heuristic(text)
-    out, usage = llm.call_tool(SYSTEM, f"<document>\n{text[:12000]}\n</document>", TOOL, max_tokens=500)
-    model_conf = float(out.get("confidence") or 0)
+    out, usage = llm.call_tool(
+        SYSTEM, f"<document>\n{text[:12000]}\n</document>", TOOL, max_tokens=500,
+        journal=journal, cancel_event=cancel_event,
+    )
+    out = llm.coerce_tool_output(out, "classer_document")
+    try:
+        model_conf = float(out.get("confidence") or 0)
+    except (TypeError, ValueError):
+        model_conf = 0.0
     # Le modèle peut annoncer 1,0 : on le ramène à une confiance calibrée, sans dépasser 0,94.
     conf = min(0.94, max(h["confidence"], min(model_conf, 0.94)))
-    res = {"type": out["type"], "confidence": round(conf, 2), "rationale": out["rationale"],
+    doc_type = str(out.get("type") or "").strip()
+    if doc_type not in TYPES:
+        doc_type = h["best"] if h["best"] in TYPES else "autre"
+    rationale = str(out.get("rationale") or "Classification fournie par le modèle.")
+    res = {"type": doc_type, "confidence": round(conf, 2), "rationale": rationale,
            "heuristic": h, "method": "modele+heuristique"}
     if h["best"] != res["type"]:
         res["confidence"] = round(min(res["confidence"], 0.60), 2)

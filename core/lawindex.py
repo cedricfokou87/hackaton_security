@@ -22,6 +22,8 @@ def norm(s: str) -> str:
 
 
 def quote_in(quote: str, source: str, min_len: int = 8) -> bool:
+    if not isinstance(quote, str) or not isinstance(source, str):
+        return False
     q = norm(quote)
     return len(q) >= min_len and q in norm(source)
 
