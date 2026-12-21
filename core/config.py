@@ -30,8 +30,8 @@ PROVIDERS = {
     "gemini": {
         "label": "Google Gemini",
         "env_key": "GEMINI_API_KEY",
-        "default_model": os.getenv("GEMINI_MODEL", "gemini-2.0-flash"),
-        "models": ["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-pro", "gemini-1.5-flash"],
+        "default_model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
+        "models": ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
     },
     "groq": {
         "label": "Groq (compatible OpenAI)",

@@ -167,8 +167,11 @@ with st.sidebar:
     else:
         provider = st.selectbox("Fournisseur", provider_ids, format_func=lambda k: provider_labels[k] + (
             "" if config.provider_has_key(k) else " — clé absente"))
-        models = config.PROVIDERS[provider]["models"]
+        models = list(config.PROVIDERS[provider]["models"])
         default_model = config.current_model(provider)
+        # Si MODEL / OPENAI_MODEL / GEMINI_MODEL / GROQ_MODEL désigne un modèle hors liste, on l'ajoute et on le sélectionne.
+        if default_model and default_model not in models:
+            models = [default_model] + models
         idx = models.index(default_model) if default_model in models else 0
         model = st.selectbox("Modèle", models, index=idx)
         if not config.provider_has_key(provider):
