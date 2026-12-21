@@ -159,10 +159,7 @@ def read_document(upload_report: dict, data: bytes) -> tuple[str, dict]:
                 text = data.decode("latin-1")
     if len(text.strip()) < 50:
         raise ValueError("Document trop court pour être analysé.")
-    if len(text) > config.MAX_TEXT_CHARS:
-        meta["truncated"] = True
-        meta["original_chars"] = len(text)
-        text = text[: config.MAX_TEXT_CHARS]
+    meta["chars"] = len(text)
     return text, meta
 
 

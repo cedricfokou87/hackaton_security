@@ -139,7 +139,7 @@ def _positive(doc: str, *needles: str) -> bool:
             if i < 0:
                 break
             window = t[max(0, i - 80): i + len(nl) + 10]
-            if not re.search(r"(aucune?\s+donn[ée]e sensible|ne collectons aucune|pas de donn|sans collecter|n['']est pas)", window):
+            if not re.search(r"(aucune?\s+donn[ée]e sensible|ne collectons aucune|pas de donn|sans collecter|n['']est pas|we do not collect|no sensitive|not collect)", window):
                 return True
             start = i + len(nl)
     return False
@@ -168,20 +168,26 @@ def _classify(doc: str) -> dict:
 
 # --------------------------------------------------------------------------- extraction
 _FIELD_HINTS = {
-    "responsable": ["responsable du traitement", "responsable :", "éditeur", "société", "école", "nous sommes"],
-    "sous_traitant": ["sous-traitant", "prestataire", "hébergement", "cloud"],
-    "finalites": ["finalité", "finalites", "nous collectons", "afin de", "pour "],
-    "categories_personnes": ["personnes concernées", "élèves", "clients", "utilisateurs", "salariés", "parents"],
-    "categories_donnees": ["données collectées", "données personnelles", "nom", "e-mail", "adresse"],
-    "donnees_sensibles": ["religion", "santé", "biométri", "origine", "opinion", "syndic", "bancaire"],
-    "mineurs": ["mineur", "moins de 18", "élèves de", "enfant", "parental"],
-    "base_legale": ["base légale", "consentement", "intérêt légitime", "obligation légale"],
-    "destinataires": ["destinataire", "partenaires", "tiers", "personnel"],
-    "duree_conservation": ["durée de conservation", "conserv", "aussi longtemps"],
-    "information_personnes": ["information", "nous vous informons", "politique de confidentialité"],
-    "droits": ["droits", "accès", "rectification", "opposition", "effacement"],
-    "securite": ["sécurité", "chiffrement", "sécurisons", "accès restreint"],
-    "transfert_etranger": ["transfert", "étranger", "europe", "hors du cameroun", "cloud", "héberg"],
+    "responsable": ["responsable du traitement", "responsable :", "éditeur", "société", "école", "nous sommes",
+                    "data controller", "controller"],
+    "sous_traitant": ["sous-traitant", "prestataire", "hébergement", "cloud", "sub-processor", "subprocessor", "processor"],
+    "finalites": ["finalité", "finalites", "nous collectons", "afin de", "pour ", "purposes", "purpose", "we collect"],
+    "categories_personnes": ["personnes concernées", "élèves", "clients", "utilisateurs", "salariés", "parents",
+                             "data subjects", "users", "customers", "children"],
+    "categories_donnees": ["données collectées", "données personnelles", "nom", "e-mail", "adresse",
+                           "personal data", "personal information"],
+    "donnees_sensibles": ["religion", "santé", "biométri", "origine", "opinion", "syndic", "bancaire",
+                          "sensitive data", "biometric", "health data"],
+    "mineurs": ["mineur", "moins de 18", "élèves de", "enfant", "parental", "children", "minors", "child"],
+    "base_legale": ["base légale", "consentement", "intérêt légitime", "obligation légale", "legal basis", "consent"],
+    "destinataires": ["destinataire", "partenaires", "tiers", "personnel", "third parties", "recipients"],
+    "duree_conservation": ["durée de conservation", "conserv", "aussi longtemps", "retention period", "storage period", "retain"],
+    "information_personnes": ["information", "nous vous informons", "politique de confidentialité", "privacy policy", "privacy notice"],
+    "droits": ["droits", "accès", "rectification", "opposition", "effacement", "data subject rights", "right to access",
+               "erasure", "deletion", "objection", "portability"],
+    "securite": ["sécurité", "chiffrement", "sécurisons", "accès restreint", "security measures", "encryption"],
+    "transfert_etranger": ["transfert", "étranger", "europe", "hors du cameroun", "cloud", "héberg",
+                           "international transfer", "cross-border", "third countries"],
     "decision_automatisee": ["profilage", "décision automatisée", "score automatique"],
     "prospection": ["prospection", "offres", "newsletter", "marketing", "partenaires commerciaux"],
     "autorisation": ["autorisation", "autorité de protection"],
@@ -209,10 +215,28 @@ def _extract(doc: str) -> dict:
             "duree_conservation": "Durée de conservation", "securite": "Sécurité", "droits": "Droits",
             "transfert_etranger": "Hébergement", "sous_traitant": "Hébergement",
         }
+        en_map = {
+            "responsable": ["Data controller", "Controller"],
+            "finalites": ["Purposes", "Purpose"],
+            "categories_donnees": ["Personal data", "Personal information"],
+            "base_legale": ["Legal basis"],
+            "duree_conservation": ["Retention period", "Storage period"],
+            "droits": ["Data subject rights", "Your rights"],
+            "securite": ["Security measures", "Security"],
+            "transfert_etranger": ["International transfer", "Cross-border"],
+            "sous_traitant": ["Sub-processors", "Subprocessors"],
+            "destinataires": ["Third parties", "Recipients"],
+        }
         if k in line_map:
             ln = _line(doc, line_map[k])
             if ln:
                 present, quote = True, ln
+        if not present:
+            for prefix in en_map.get(k, []):
+                ln = _line(doc, prefix)
+                if ln:
+                    present, quote = True, ln
+                    break
         evidence = [quote] if present and quote and quote_in(quote, doc) else []
         if present and not evidence and quote:
             # dernier recours : un fragment réellement présent
@@ -256,9 +280,9 @@ def _eval(cid: str, doc: str, user: str) -> dict:
     dq = lambda *n: [_find_quote(doc, *n)]
 
     if cid == "C01":
-        vague = _has(doc, "améliorer nos services", "divers usages", "etc.", "et autres")
-        q = dq("finalité", "finalites")
-        if vague or not _has(doc, "finalité", "finalites"):
+        vague = _has(doc, "améliorer nos services", "divers usages", "etc.", "et autres", "various purposes", "business purposes")
+        q = dq("finalité", "finalites", "purposes", "purpose", "we collect")
+        if vague or not _has(doc, "finalité", "finalites", "purposes", "purpose"):
             return _finding("ecart",
                             "Les finalités indiquées restent trop vagues pour satisfaire l'exigence de finalités déterminées, explicites et légitimes.",
                             q, ["11"],
@@ -266,9 +290,10 @@ def _eval(cid: str, doc: str, user: str) -> dict:
         return _finding("conforme", "Les finalités sont listées de manière suffisamment déterminée.", q, ["11"])
 
     if cid == "C02":
-        q = dq("réputé avoir consenti", "sans consentement spécifique", "en poursuivant votre navigation", "base légale", "intérêt légitime", "consentement")
+        q = dq("réputé avoir consenti", "sans consentement spécifique", "en poursuivant votre navigation", "base légale", "intérêt légitime", "consentement", "legal basis", "consent")
         if _has(doc, "réputé avoir consenti", "reputé avoir consenti", "en poursuivant votre navigation",
-                "en utilisant nos services ou en poursuivant", "sans consentement spécifique", "sans consentement"):
+                "en utilisant nos services ou en poursuivant", "sans consentement spécifique", "sans consentement",
+                "continued use", "by using our services you consent", "implied consent"):
             return _finding("ecart",
                             "Le consentement est implicite, présumé par la simple utilisation, ou écarté. L'article 9 exige un consentement préalable, libre, éclairé, spécifique et univoque.",
                             q, ["9", "50"],
@@ -285,17 +310,18 @@ def _eval(cid: str, doc: str, user: str) -> dict:
                             q, ["9", "50"],
                             "Base légale : consentement préalable, libre, éclairé, spécifique et univoque des personnes concernées (ou de leurs représentants légaux).",
                             ambiguite="La loi camerounaise ne reprend pas les bases « intérêt légitime » / « contrat » du RGPD ; la qualification définitive appartient au juriste.")
-        if _has(doc, "consentement"):
+        if _has(doc, "consentement", "consent", "legal basis"):
             return _finding("conforme", "Le document invoque le consentement, base prévue par l'article 9.", q, ["9"])
         return _finding("information_manquante", "Aucune base légale n'est indiquée.", q, ["9", "50"],
                         "Indiquer la base légale : consentement préalable, ou l'une des dérogations de l'article 9.")
 
     if cid == "C03":
-        minors = _has(doc, "mineur", "moins de 18", "élèves de 6", "élèves", "enfant")
+        minors = _has(doc, "mineur", "moins de 18", "élèves de 6", "élèves", "enfant", "children", "minors", "child")
         if not minors:
             return _finding("non_applicable", "Rien n'indique un traitement de données de mineurs de moins de 18 ans.", [], ["9"])
-        q = dq("élèves", "mineur", "personnes concernées", "enfant")
-        if _has(doc, "consentement des parents", "représentant légal", "père et mère", "autorisation parentale"):
+        q = dq("élèves", "mineur", "personnes concernées", "enfant", "children", "minors")
+        if _has(doc, "consentement des parents", "représentant légal", "père et mère", "autorisation parentale",
+                "parental consent", "guardian consent"):
             return _finding("conforme", "Le consentement parental est mentionné pour les mineurs.", q, ["9", "18"])
         return _finding("ecart",
                         "Des mineurs sont concernés, mais le document n'établit pas le consentement des parents ou du représentant légal.",
@@ -304,7 +330,8 @@ def _eval(cid: str, doc: str, user: str) -> dict:
 
     if cid == "C04":
         sensitive = _positive(doc, "religion", "santé", "données de santé", "biométri", "origine ethnique", "appartenance ethnique",
-                             "opinion politique", "opinions politiques", "vie sexuelle", "syndic", "données bancaires", "empreinte")
+                             "opinion politique", "opinions politiques", "vie sexuelle", "syndic", "données bancaires", "empreinte",
+                             "sensitive data", "biometric", "health data", "health information")
         if not sensitive:
             return _finding("non_applicable", "Aucune donnée sensible n'est mentionnée.", [], ["48"])
         q = dq("données de santé", "religion", "biométrie", "sans consentement spécifique", "données bancaires", "sensible")
@@ -326,9 +353,11 @@ def _eval(cid: str, doc: str, user: str) -> dict:
         return _finding("conforme", "Bonne pratique : les catégories de données paraissent en rapport avec les finalités.", q, ["11"])
 
     if cid == "C06":
-        q = dq("sans limitation de durée", "sans limite de durée", "aussi longtemps que nécessaire", "durée de conservation", "conserv")
+        q = dq("sans limitation de durée", "sans limite de durée", "aussi longtemps que nécessaire", "durée de conservation", "conserv",
+               "retention period", "storage period", "as long as necessary")
         vague = _has(doc, "aussi longtemps que nécessaire", "durée nécessaire", "le temps nécessaire",
-                     "sans limitation de durée", "sans limite de durée", "durée illimitée", "conservées sans limitation") or not _has(doc, "durée", "conserv")
+                     "sans limitation de durée", "sans limite de durée", "durée illimitée", "conservées sans limitation",
+                     "as long as necessary", "as long as needed") or not _has(doc, "durée", "conserv", "retention", "storage period")
         if vague:
             finding = _finding("ecart",
                                "La durée de conservation n'est pas précise (« aussi longtemps que nécessaire » ou absence de durée). L'article 13 exige une durée qui n'excède pas la période nécessaire ; l'article 21 impose de communiquer cette durée. Aucune durée maximale légale n'est inventée : elle relève du référentiel de l'Autorité (art. 28), non fourni.",
@@ -341,17 +370,17 @@ def _eval(cid: str, doc: str, user: str) -> dict:
         return _finding("conforme", "Une durée de conservation est indiquée.", q, ["13", "21"])
 
     if cid == "C07":
-        q = dq("information", "politique", "responsable")
+        q = dq("information", "politique", "responsable", "privacy policy", "data controller")
         missing = []
         checks = [
-            ("identité du responsable", ["responsable"]),
-            ("finalités", ["finalité"]),
-            ("catégories de données", ["données"]),
-            ("destinataires", ["destinataire", "personnel", "partenaire"]),
-            ("droits", ["droit"]),
-            ("durée de conservation", ["durée", "conserv"]),
-            ("droit de réclamation auprès de l'Autorité", ["réclamation", "autorité"]),
-            ("transfert éventuel vers un Etat étranger", ["transfert", "étranger", "europe", "cloud"]),
+            ("identité du responsable", ["responsable", "data controller", "controller"]),
+            ("finalités", ["finalité", "purposes", "purpose"]),
+            ("catégories de données", ["données", "personal data", "personal information"]),
+            ("destinataires", ["destinataire", "personnel", "partenaire", "third parties", "recipients"]),
+            ("droits", ["droit", "right to access", "data subject rights", "your rights"]),
+            ("durée de conservation", ["durée", "conserv", "retention", "storage period"]),
+            ("droit de réclamation auprès de l'Autorité", ["réclamation", "autorité", "supervisory authority", "data protection authority"]),
+            ("transfert éventuel vers un Etat étranger", ["transfert", "étranger", "europe", "cloud", "international transfer", "cross-border", "third countries"]),
         ]
         for label, hints in checks:
             if not _has(doc, *hints):
@@ -365,11 +394,13 @@ def _eval(cid: str, doc: str, user: str) -> dict:
         return _finding("conforme", "Les principaux éléments d'information de l'article 21 sont présents.", q, ["21"])
 
     if cid == "C08":
-        q = dq("droits", "contacter", "accès")
+        q = dq("droits", "contacter", "accès", "right to access", "data subject rights", "your rights")
         denied = _has(doc, "ne peut pas demander", "ne pouvez pas demander", "ne peut pas exercer",
-                      "deviennent la propriété", "aucun droit")
-        rights = _has(doc, "accès", "rectification", "effacement", "opposition", "portabilité")
-        procedure = _has(doc, "écrire à", "e-mail", "formulaire", "délégué", "adresse suivante", "contactez", "exercer vos droits")
+                      "deviennent la propriété", "aucun droit", "no right to access", "rights are waived")
+        rights = _has(doc, "accès", "rectification", "effacement", "opposition", "portabilité",
+                      "right to access", "rectification", "erasure", "deletion", "objection", "portability")
+        procedure = _has(doc, "écrire à", "e-mail", "formulaire", "délégué", "adresse suivante", "contactez", "exercer vos droits",
+                         "contact us", "data protection officer", "dpo", "privacy@")
         if denied:
             return _finding("ecart",
                             "Le document nie ou restreint les droits d'accès, de rectification ou d'effacement. Ces droits sont garantis par les articles 37 à 42.",
@@ -383,8 +414,9 @@ def _eval(cid: str, doc: str, user: str) -> dict:
                         "Les personnes peuvent exercer leurs droits d'accès, de rectification, d'effacement, d'opposition, de limitation et de portabilité en écrivant à l'adresse du responsable, avec une pièce d'identité.")
 
     if cid == "C09":
-        q = dq("sécurité", "sécurisons", "chiffrement")
-        concrete = _has(doc, "chiffrement", "habilit", "sauvegarde", "contrôle d'accès", "journalisation", "mot de passe")
+        q = dq("sécurité", "sécurisons", "chiffrement", "security measures", "encryption")
+        concrete = _has(doc, "chiffrement", "habilit", "sauvegarde", "contrôle d'accès", "journalisation", "mot de passe",
+                        "encryption", "access control", "security measures")
         if concrete:
             return _finding("conforme", "Des mesures de sécurité concrètes sont décrites.", q, ["15", "22"])
         return _finding("ecart",
@@ -393,9 +425,9 @@ def _eval(cid: str, doc: str, user: str) -> dict:
                         "Mesures de sécurité : chiffrement des données au repos, accès restreint par habilitation, sauvegardes protégées, journalisation des accès.")
 
     if cid == "C10":
-        if not _has(doc, "sous-traitant", "prestataire", "héberg"):
+        if not _has(doc, "sous-traitant", "prestataire", "héberg", "sub-processor", "subprocessor", "processor"):
             return _finding("non_applicable", "Aucun sous-traitant n'est mentionné.", [], ["16"])
-        q = dq("prestataire", "hébergement", "sous-traitant")
+        q = dq("prestataire", "hébergement", "sous-traitant", "sub-processor", "subprocessor")
         if _has(doc, "contrat", "clause"):
             return _finding("conforme", "Un encadrement contractuel du sous-traitant est évoqué.", q, ["16", "30"])
         return _finding("ecart",
@@ -408,12 +440,14 @@ def _eval(cid: str, doc: str, user: str) -> dict:
             return _finding("conforme", "Le document indique un hébergement au Cameroun et l'absence de transfert hors du Cameroun.",
                             dq("hébergées au Cameroun", "aucun transfert"), ["32"])
         transfer = _has(doc, "europe", "étranger", "hors du cameroun", "hors cameroun", "cloud", "états-unis", "usa",
-                        "en inde", "en chine", "international", "à travers le monde")
+                        "en inde", "en chine", "international", "à travers le monde",
+                        "international transfer", "cross-border", "third countries", "outside cameroon")
         if not transfer:
             if _has(doc, "aucun transfert", "pas de transfert", "hébergé au cameroun", "hébergées au cameroun"):
                 return _finding("non_applicable", "Le document exclut clairement tout transfert hors du Cameroun.", dq("cameroun", "transfert"), ["32"])
             return _finding("non_applicable", "Aucun transfert vers l'étranger n'est évoqué.", [], ["32"])
-        q = dq("États-Unis, en Inde et en Chine", "Aucune autorisation particulière", "États-Unis", "à travers le monde", "hébergement", "transfert")
+        q = dq("États-Unis, en Inde et en Chine", "Aucune autorisation particulière", "États-Unis", "à travers le monde", "hébergement", "transfert",
+               "international transfer", "cross-border", "third countries")
         if _has(doc, "aucune autorisation particulière"):
             return _finding("ecart",
                             "Le document affirme qu'aucune autorisation n'est requise pour des transferts hors Cameroun. L'article 32 subordonne tout transfert à l'autorisation préalable de l'Autorité.",
@@ -443,9 +477,9 @@ def _eval(cid: str, doc: str, user: str) -> dict:
     if cid == "C13":
         q = dq("registre", "responsable", "finalité")
         missing = []
-        if not _has(doc, "responsable"):
+        if not _has(doc, "responsable", "data controller", "controller"):
             missing.append("nom et coordonnées du responsable")
-        if not _has(doc, "finalité"):
+        if not _has(doc, "finalité", "purposes", "purpose"):
             missing.append("finalités du traitement")
         if not _has(doc, "personnes concernées"):
             missing.append("catégories de personnes concernées")
@@ -473,7 +507,7 @@ def _eval(cid: str, doc: str, user: str) -> dict:
                         "En cas de violation de données, le responsable informe sans délai l'Autorité et les personnes concernées.")
 
     if cid == "C15":
-        if not _has(doc, "profilage", "décision automatisée", "score automatique"):
+        if not _has(doc, "profilage", "décision automatisée", "score automatique", "profiling", "automated decision"):
             return _finding("non_applicable", "Aucune décision automatisée ni profilage n'est mentionné.", [], ["44"])
         q = dq("profilage", "décision automatisée")
         return _finding("ecart",
@@ -499,7 +533,8 @@ def _eval(cid: str, doc: str, user: str) -> dict:
                         "Aucune donnée n'est communiquée à des partenaires à des fins de prospection sans le consentement préalable de la personne concernée, qui peut s'y opposer à tout moment.")
 
     if cid == "C17":
-        high = _has(doc, "religion", "santé", "mineur", "élèves", "profilage", "biométri")
+        high = _has(doc, "religion", "santé", "mineur", "élèves", "profilage", "biométri",
+                    "children", "minors", "sensitive data", "biometric", "health data", "profiling")
         q = dq("santé", "religion", "élèves", "évaluation")
         if not high:
             return _finding("non_applicable", "Aucun facteur évident de risque élevé n'est identifié.", [], ["33"])

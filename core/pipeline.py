@@ -58,6 +58,8 @@ class AuditRun:
         self.pii = {"enabled": False, "counts": {}, "total": 0}
         self._pii_session = None
         self.checkpoint = None
+        self.long_doc_info = None
+        self.long_doc_payload = None
         self._partial_findings = {}
         self.forced_type = None
         self.accept_suspect = False
@@ -609,7 +611,7 @@ def _call_batch(run: AuditRun, batch: list[dict], doc: str, doc_label: str) -> d
 
 
 def evaluate_in_batches(run: AuditRun, doc: str, doc_type: str, doc_label: str, cancel_event=None,
-                        prior: dict | None = None) -> list[dict]:
+                        prior: dict | None = None, correct: bool = True, finalize: bool = True) -> list[dict]:
     """Évalue la grille par lots groupés, puis vérifie chaque constat."""
     pending = []
     done = dict(prior or {})
@@ -688,10 +690,12 @@ def evaluate_in_batches(run: AuditRun, doc: str, doc_type: str, doc_label: str, 
                 done[c["id"]] = _missing_finding(c)
         run._partial_findings = done
 
-    _correct_group(run, done, doc, doc_label, cancel_event)
-    for c in CRITERIA:
-        if c["id"] in done and "niveau" not in done[c["id"]]:
-            done[c["id"]] = _finalize_finding(run, done[c["id"]], c, doc, None, time.time())
+    if correct:
+        _correct_group(run, done, doc, doc_label, cancel_event)
+    if finalize:
+        for c in CRITERIA:
+            if c["id"] in done and "niveau" not in done[c["id"]]:
+                done[c["id"]] = _finalize_finding(run, done[c["id"]], c, doc, None, time.time())
     run._partial_findings = done
     return [done[c["id"]] for c in CRITERIA]
 
@@ -893,15 +897,98 @@ def _halt(run: AuditRun, reason: str):
     run.purge_document()
 
 
+def split_long_text(text: str, *, overlap: int = 2000) -> tuple[str, str]:
+    """Découpe en deux parties qui se recouvrent, sur une frontière de paragraphe ou de phrase."""
+    limit = config.MAX_TEXT_CHARS
+    if len(text) <= limit:
+        return text, text
+    mid = len(text) // 2
+    window = text[max(0, mid - 4000): min(len(text), mid + 4000)]
+    rel = None
+    for mark in ("\n\n", "\n", ". ", "? ", "! "):
+        pos = window.rfind(mark, 0, len(window) // 2 + 2000)
+        if pos >= 0:
+            rel = max(0, mid - 4000) + pos + len(mark)
+            break
+    cut = rel if rel and 0 < rel < len(text) else mid
+    start2 = max(0, cut - overlap)
+    part1 = text[:min(len(text), cut + overlap)]
+    part2 = text[start2:]
+    if len(part1) > limit:
+        part1 = part1[:limit]
+    if len(part2) > limit:
+        part2 = part2[-limit:]
+    return part1, part2
+
+
+def _merge_quotes(left: list, right: list) -> list:
+    out = []
+    seen = set()
+    for item in list(left or []) + list(right or []):
+        key = json.dumps(item, ensure_ascii=False, sort_keys=True) if isinstance(item, dict) else str(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def _merge_finding(a: dict, b: dict) -> dict:
+    """Fusionne deux constats du même critère issus des deux moitiés du document."""
+    concrete = {"conforme", "ecart"}
+    sa, sb = a.get("status"), b.get("status")
+    chosen, other = a, b
+    if sa == "information_manquante" and sb in concrete:
+        chosen, other = b, a
+    elif sb == "information_manquante" and sa in concrete:
+        chosen, other = a, b
+    elif sa == "ecart" or sb == "ecart":
+        chosen, other = (a, b) if sa == "ecart" else (b, a)
+    elif sa == "non_applicable" and sb not in ("non_applicable", None):
+        chosen, other = b, a
+    elif sb == "non_applicable" and sa not in ("non_applicable", None):
+        chosen, other = a, b
+    merged = dict(chosen)
+    merged["doc_quotes"] = _merge_quotes(a.get("doc_quotes"), b.get("doc_quotes"))
+    merged["law_citations"] = _merge_quotes(a.get("law_citations"), b.get("law_citations"))
+    ja, jb = (a.get("justification") or "").strip(), (b.get("justification") or "").strip()
+    if ja and jb and ja != jb and other is not chosen:
+        merged["justification"] = ja if jb in ja else f"{ja} {jb}".strip()
+    merged["elements_manquants"] = _merge_quotes(a.get("elements_manquants"), b.get("elements_manquants"))
+    merged.pop("niveau", None)
+    return merged
+
+
+def _merge_findings(first: list[dict], second: list[dict]) -> dict:
+    by_id = {f["criterion_id"]: f for f in first}
+    for f in second:
+        cid = f["criterion_id"]
+        by_id[cid] = _merge_finding(by_id[cid], f) if cid in by_id else f
+    return by_id
+
+
+def _merge_extraction(a: dict, b: dict, full_doc: str) -> dict:
+    out = {}
+    keys = set(a) | set(b)
+    for k in keys:
+        left, right = a.get(k) or {}, b.get(k) or {}
+        evidence = [e for e in _merge_quotes(left.get("evidence"), right.get("evidence")) if isinstance(e, str) and quote_in(e, full_doc)]
+        present = bool((left.get("present") or right.get("present")) and evidence)
+        value = left.get("value") or right.get("value") or ""
+        out[k] = {"present": present, "value": value, "evidence": evidence,
+                  "evidence_rejected": 0, "unverified": bool(left.get("present") or right.get("present")) and not evidence}
+    return out
+
+
 def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
               progress=None, on_event=None, pii_enabled: bool | None = None, cancel_event=None,
-              checkpoint: dict | None = None) -> AuditRun:
+              checkpoint: dict | None = None, long_doc_mode: str = "truncate") -> AuditRun:
     owned = config.bind_thread_runtime()
     try:
         return _run_audit_bound(
             filename, data, accept_suspect=accept_suspect, forced_type=forced_type,
             progress=progress, on_event=on_event, pii_enabled=pii_enabled, cancel_event=cancel_event,
-            checkpoint=checkpoint,
+            checkpoint=checkpoint, long_doc_mode=long_doc_mode,
         )
     finally:
         if owned:
@@ -910,7 +997,7 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
 
 def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
                      progress=None, on_event=None, pii_enabled: bool | None = None, cancel_event=None,
-                     checkpoint: dict | None = None) -> AuditRun:
+                     checkpoint: dict | None = None, long_doc_mode: str = "truncate") -> AuditRun:
     p = progress or (lambda *_: None)
     run = AuditRun(filename)
     run.cancel_event = cancel_event
@@ -984,11 +1071,25 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             J.add("ingestion", f"Document illisible : {e}", status="refus")
             run.stop_reason, run.security["error"] = "document_illisible", llm.redact_secrets(str(e))
             return run
-        up["pages"], up["chars"] = meta["pages"], len(text)
+        original_chars = len(text)
+        up["pages"], up["chars"] = meta["pages"], original_chars
         long_note = ""
-        if meta.get("truncated"):
+        if original_chars > config.MAX_TEXT_CHARS and long_doc_mode == "ask":
+            run.long_doc_info = {"chars": original_chars, "limit": config.MAX_TEXT_CHARS, "parts": 2}
+            run.long_doc_payload = {
+                "filename": filename, "raw_bytes": data, "accept_suspect": accept_suspect,
+                "forced_type": forced_type, "pii_enabled": pii_enabled,
+            }
+            run.stop_reason = "document_trop_long"
+            J.add("ingestion", f"Document très long ({original_chars} caractères > {config.MAX_TEXT_CHARS}). "
+                  "Aucun appel au modèle : l'utilisateur doit choisir une analyse en 2 passes ou une troncature.",
+                  status="alerte", title="Document trop long",
+                  resources=dict(run.long_doc_info))
+            return run
+        if original_chars > config.MAX_TEXT_CHARS and long_doc_mode != "split":
+            text = text[:config.MAX_TEXT_CHARS]
             long_note = (f" Document tronqué à {config.MAX_TEXT_CHARS} caractères "
-                         f"(longueur d'origine {meta.get('original_chars')}).")
+                         f"(longueur d'origine {original_chars}).")
         elif len(text) >= config.LONG_DOC_CHARS:
             long_note = (f" Document long ({len(text)} caractères) : le texte intégral est analysé en mémoire, "
                          "sans troncature silencieuse.")
@@ -1071,14 +1172,39 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
         label = doctype.TYPES.get(run.doctype["type"], run.doctype["type"])
 
         p("Extraction des données")
-        if not (checkpoint and checkpoint.get("extraction")):
-            run.extraction = extract(run, llm_text, label)
-
-        p("Évaluation par lots de critères")
-        run.findings = evaluate_in_batches(
-            run, llm_text, run.doctype["type"], label, cancel_event,
-            prior=run._partial_findings if checkpoint else None,
-        )
+        if long_doc_mode == "split" and len(llm_text) > config.MAX_TEXT_CHARS:
+            part1, part2 = split_long_text(llm_text)
+            J.add("ingestion", f"Analyse en 2 passes : partie 1 ({len(part1)} caractères) et partie 2 ({len(part2)} caractères), recouvrement conservé.",
+                  title="Découpage du document long", resources={"partie_1": len(part1), "partie_2": len(part2)})
+            if not (checkpoint and checkpoint.get("extraction")):
+                run.journal.add("extraction", "Passe 1/2 : extraction.", title="Extraction — partie 1/2")
+                ext1 = extract(run, part1, label)
+                run.journal.add("extraction", "Passe 2/2 : extraction.", title="Extraction — partie 2/2")
+                ext2 = extract(run, part2, label)
+                run.extraction = _merge_extraction(ext1, ext2, llm_text)
+            run.journal.add("evaluation", "Passe 1/2 : évaluation des critères.", title="Évaluation — partie 1/2")
+            first = evaluate_in_batches(run, part1, run.doctype["type"], label, cancel_event, correct=False, finalize=False)
+            run.journal.add("evaluation", "Passe 2/2 : évaluation des critères.", title="Évaluation — partie 2/2")
+            second = evaluate_in_batches(run, part2, run.doctype["type"], label, cancel_event, correct=False, finalize=False)
+            merged = _merge_findings(first, second)
+            for c in CRITERIA:
+                f = merged.get(c["id"])
+                if not f:
+                    continue
+                verify_finding(f, c, llm_text)
+            _correct_group(run, merged, llm_text, label, cancel_event)
+            for c in CRITERIA:
+                if c["id"] in merged and "niveau" not in merged[c["id"]]:
+                    merged[c["id"]] = _finalize_finding(run, merged[c["id"]], c, llm_text, None, time.time())
+            run.findings = [merged[c["id"]] for c in CRITERIA if c["id"] in merged]
+        else:
+            if not (checkpoint and checkpoint.get("extraction")):
+                run.extraction = extract(run, llm_text, label)
+            p("Évaluation par lots de critères")
+            run.findings = evaluate_in_batches(
+                run, llm_text, run.doctype["type"], label, cancel_event,
+                prior=run._partial_findings if checkpoint else None,
+            )
     except (AuditCancelled, llm.AuditCancelled):
         J.add("arret", "Audit arrêté par l'utilisateur.", status="refus", title="Arrêt demandé")
         _halt(run, "arrete_utilisateur")
@@ -1117,6 +1243,7 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
           title="Score et métriques")
     J.add("etat", "Rapport à l'état BROUILLON : en attente de contrôle et de validation humaine.")
     run.checkpoint = None
+    run.long_doc_payload = None
     run._partial_findings = {}
     run.purge_document()
     refresh(run)

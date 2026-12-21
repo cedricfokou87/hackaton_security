@@ -37,7 +37,7 @@ _TITLED_NAME = re.compile(
 )
 _LABELED_NAME = re.compile(
     r"(?i)\b(?:nom(?:\s+et\s+prénom)?|prénom|contact|représentant(?:\s+légal)?|"
-    r"personne\s+concernée|déclarant)\s*[:\-]\s*"
+    r"personne\s+concernée|déclarant|full\s+name|name|contact\s+person)\s*[:\-]\s*"
     r"([A-ZÉÈÊÀÂÎÏÔÙÛÇ][a-zéèêàâîïôùûç\-']+(?:\s+[A-ZÉÈÊÀÂÎÏÔÙÛÇ][a-zéèêàâîïôùûç\-']+){0,3})"
 )
 

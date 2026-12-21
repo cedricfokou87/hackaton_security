@@ -65,6 +65,7 @@ ss.setdefault("api_key_session", "")
 ss.setdefault("api_keys", {})
 ss.setdefault("confirm_accept_all", False)
 ss.setdefault("audit_checkpoint", None)
+ss.setdefault("long_doc_payload", None)
 
 ICON = {"critique": "🟥", "haute": "🟧", "moyenne": "🟨", "faible": "🟩", "à qualifier": "⬜", "aucun": "✅"}
 STATUS_ICON = {"conforme": "✅", "ecart": "❌", "information_manquante": "❓", "indetermine": "⚖️", "non_applicable": "➖", "rejete": "🚫"}
@@ -76,6 +77,7 @@ STOP_MSG = {
     "erreur_modele": "Erreur lors de l'appel au modèle.",
     "arrete_utilisateur": "Audit arrêté par l'utilisateur.",
     "quota_atteint": "Capacité d'usage (quota) du modèle atteinte.",
+    "document_trop_long": "Document très long : choisissez le mode de traitement avant de lancer l'analyse.",
 }
 STEP_LABEL = {
     "upload": "Vérification de l'upload",
@@ -115,6 +117,7 @@ def reset_session():
         ss.cancel_event.set()
     ss.run = None
     ss.audit_checkpoint = None
+    ss.long_doc_payload = None
     ss.uploader_key += 1
     ss.flash = None
     ss.live_events = []
@@ -374,6 +377,10 @@ with tab_import:
                     ss.audit_checkpoint = new.checkpoint
                 else:
                     ss.audit_checkpoint = None
+                if new.stop_reason == "document_trop_long" and getattr(new, "long_doc_payload", None):
+                    ss.long_doc_payload = new.long_doc_payload
+                else:
+                    ss.long_doc_payload = None
                 if new.stop_reason == "arrete_utilisateur":
                     ss.flash = "Audit arrêté par l'utilisateur. Les étapes déjà journalisées sont conservées."
                 elif not new.stop_reason:
@@ -455,6 +462,7 @@ with tab_import:
                 box["run"] = pipeline.run_audit(
                     fname, payload, accept_suspect=accept_suspect, forced_type=forced,
                     on_event=_on_event, pii_enabled=pii_on, cancel_event=cancel,
+                    long_doc_mode="ask",
                 )
             except Exception as e:
                 box["error"] = str(e)
@@ -464,6 +472,7 @@ with tab_import:
 
         ss.run = None
         ss.audit_checkpoint = None
+        ss.long_doc_payload = None
         ss.confirm_accept_all = False
         ss.live_events = []
         ss.cancel_event = cancel
@@ -544,6 +553,62 @@ with tab_import:
                 ss.audit_running = True
                 threading.Thread(target=_resume_worker, daemon=True).start()
                 st.rerun()
+        if run.stop_reason == "document_trop_long" and ss.get("long_doc_payload") and not ss.audit_running:
+            info = getattr(run, "long_doc_info", None) or {}
+            chars = info.get("chars") or "?"
+            limit = info.get("limit") or config.MAX_TEXT_CHARS
+            st.warning(
+                f"Ce document fait {chars} caractères, au-delà de la limite de {limit}. "
+                "Une analyse en 2 passes découpe le texte en deux parties qui se recouvrent, "
+                "pour ne manquer aucune clause (environ deux fois plus d'appels au modèle qu'une passe unique). "
+                "La troncature n'analyse que le début du document."
+            )
+            payload = ss.long_doc_payload
+
+            def _launch_long(mode: str):
+                cancel = threading.Event()
+                box = {
+                    "events": [], "run": None, "error": None, "done": False,
+                    "started_at": time.time(), "provider": provider, "model": model,
+                }
+                runtime = config.get_runtime()
+                events_lock = threading.Lock()
+                saved = dict(payload)
+
+                def _long_worker():
+                    try:
+                        config.bind_thread_runtime(runtime)
+                        def _on_event(ev):
+                            with events_lock:
+                                box["events"].append(ev)
+                        box["run"] = pipeline.run_audit(
+                            saved.get("filename") or "document",
+                            saved.get("raw_bytes") or b"",
+                            accept_suspect=bool(saved.get("accept_suspect")),
+                            forced_type=saved.get("forced_type"),
+                            pii_enabled=saved.get("pii_enabled"),
+                            on_event=_on_event, cancel_event=cancel,
+                            long_doc_mode=mode,
+                        )
+                    except Exception as e:
+                        box["error"] = str(e)
+                    finally:
+                        config.unbind_thread_runtime()
+                        box["done"] = True
+
+                ss.long_doc_payload = None
+                ss.run = None
+                ss.live_events = []
+                ss.cancel_event = cancel
+                ss.audit_box = box
+                ss.audit_running = True
+                threading.Thread(target=_long_worker, daemon=True).start()
+                st.rerun()
+
+            if st.button("📑 Confirmer : analyser en 2 passes (document complet)", type="primary"):
+                _launch_long("split")
+            if st.button("✂️ Tronquer à la limite (1 passe rapide)"):
+                _launch_long("truncate")
         st.markdown("#### Vérification de l'upload")
         u = run.upload or {}
         st.write(f"**{html.escape(str(u.get('filename') or ''))}** · {u.get('size', 0):,} octets · type détecté : {u.get('kind')} · SHA-256 `{(u.get('sha256') or '')[:16]}…`")
