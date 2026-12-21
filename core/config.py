@@ -47,6 +47,9 @@ MODEL = os.getenv("MODEL", PROVIDERS["anthropic"]["default_model"])
 # Réessais sur erreurs transitoires d'API
 LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 LLM_RETRY_BASE_S = float(os.getenv("LLM_RETRY_BASE_S", "1.0"))
+LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "180.0"))
+# 0 = pas de réflexion longue, pour garder les appels d'outil JSON rapides
+GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET", "0"))
 
 # Boucle d'auto-correction des citations (1 ou 2 tentatives supplémentaires)
 MAX_CORRECTION_RETRIES = int(os.getenv("MAX_CORRECTION_RETRIES", "2"))

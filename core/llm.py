@@ -61,7 +61,7 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele"):
 def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: str):
     if "anthropic" not in _clients:
         from anthropic import Anthropic
-        _clients["anthropic"] = Anthropic()
+        _clients["anthropic"] = Anthropic(timeout=config.LLM_TIMEOUT_S)
     resp = _clients["anthropic"].messages.create(
         model=model,
         max_tokens=max_tokens,
@@ -83,9 +83,13 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
         from openai import OpenAI
         import os
         if groq:
-            _clients[key_name] = OpenAI(api_key=os.getenv("GROQ_API_KEY"), base_url="https://api.groq.com/openai/v1")
+            _clients[key_name] = OpenAI(
+                api_key=os.getenv("GROQ_API_KEY"),
+                base_url="https://api.groq.com/openai/v1",
+                timeout=config.LLM_TIMEOUT_S,
+            )
         else:
-            _clients[key_name] = OpenAI()
+            _clients[key_name] = OpenAI(timeout=config.LLM_TIMEOUT_S)
     client = _clients[key_name]
     fn = {
         "type": "function",
@@ -139,9 +143,17 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
             "parameters": schema,
         }]}],
         "toolConfig": {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tool["name"]]}},
-        "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.1},
+        "generationConfig": {"maxOutputTokens": max(max_tokens, 4096), "temperature": 0.1},
     }
-    r = httpx.post(url, params={"key": api_key}, json=payload, timeout=90.0)
+    use_thinking = config.GEMINI_THINKING_BUDGET >= 0
+    if use_thinking:
+        payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": config.GEMINI_THINKING_BUDGET}
+    timeout = httpx.Timeout(connect=15.0, read=config.LLM_TIMEOUT_S, write=30.0, pool=15.0)
+    r = httpx.post(url, params={"key": api_key}, json=payload, timeout=timeout)
+    # Certains modèles refusent thinkingConfig : un seul nouvel essai sans ce champ
+    if r.status_code == 400 and use_thinking and ("thinkingConfig" in r.text or "thinkingBudget" in r.text):
+        payload["generationConfig"].pop("thinkingConfig", None)
+        r = httpx.post(url, params={"key": api_key}, json=payload, timeout=timeout)
     if r.status_code >= 400:
         raise LLMError(f"Gemini HTTP {r.status_code} : {r.text[:300]}")
     data = r.json()
