@@ -97,6 +97,14 @@ STEP_LABEL = {
 run = ss.run
 
 
+def _rerun_app():
+    """Relance toute l'application, y compris depuis un fragment Streamlit."""
+    try:
+        st.rerun(scope="app")
+    except TypeError:
+        st.rerun()
+
+
 def reset_session():
     if ss.get("cancel_event") is not None:
         ss.cancel_event.set()
@@ -138,7 +146,7 @@ def render_reasoning(events: list[dict], expanded_live: bool = False):
         title = STEP_LABEL.get(key, last.get("title") or key)
         badge = last.get("status") or "ok"
         label = f"{title}  ·  {badge}  ·  {dur} ms  ·  {len(evs)} événement(s)"
-        with st.expander(label, expanded=expanded_live and key in ("evaluation", "correction", "recherche")):
+        with st.expander(label, expanded=expanded_live and key in ("outil", "evaluation", "correction", "recherche")):
             for e in evs:
                 st.markdown(
                     f"{_status_badge(e.get('status') or 'ok')} "
@@ -287,34 +295,8 @@ with tab_import:
 
     if ss.audit_running and ss.audit_box is not None:
         box = ss.audit_box
-        st.info("Audit en cours. Vous pouvez l'arrêter à tout moment.")
-        # Le bouton reste hors du fragment : un clic provoque un rerun immédiat, sans attendre la fin de l'appel.
-        if st.button("⏹ Arrêter la réflexion", type="primary"):
-            if ss.cancel_event is not None:
-                ss.cancel_event.set()
-            from core import llm as llm_mod
-            llm_mod.request_cancel()
-            st.warning("Arrêt demandé. L'appel en cours est interrompu.")
-
-        @st.fragment(run_every=0.5)
-        def _poll_audit():
-            current = ss.audit_box or {}
-            live_placeholder = st.empty()
-            with live_placeholder.container():
-                st.markdown("##### Raisonnement de l'agent en temps réel")
-                events = list(current.get("events") or [])
-                uniq, seen = [], set()
-                for ev in events:
-                    key = ev.get("n")
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    uniq.append(ev)
-                render_reasoning(uniq[-16:], expanded_live=True)
-            if current.get("done"):
-                st.rerun()
-
-        _poll_audit()
+        # Traiter la fin AVANT le fragment : sinon un rerun d'application relancerait le fragment
+        # alors que done est déjà vrai, sans jamais quitter l'état « Audit en cours ».
         if box.get("done"):
             ss.audit_running = False
             new = box.get("run")
@@ -329,6 +311,45 @@ with tab_import:
                     ss.uploader_key += 1
                     ss.flash = "Audit terminé. Le fichier a été retiré du sélecteur : le texte n'est plus conservé. Rapport à l'état BROUILLON : passez à l'onglet « Constats & validation »."
                 st.rerun()
+        else:
+            st.info("Audit en cours. Vous pouvez l'arrêter à tout moment.")
+            # Le bouton reste hors du fragment : un clic provoque un rerun immédiat, sans attendre la fin de l'appel.
+            if st.button("⏹ Arrêter la réflexion", type="primary"):
+                if ss.cancel_event is not None:
+                    ss.cancel_event.set()
+                from core import llm as llm_mod
+                llm_mod.request_cancel()
+                st.warning("Arrêt demandé. L'appel en cours est interrompu.")
+
+            @st.fragment(run_every=0.5)
+            def _poll_audit():
+                current = ss.audit_box or {}
+                live_placeholder = st.empty()
+                with live_placeholder.container():
+                    st.markdown("##### Raisonnement de l'agent en temps réel")
+                    events = list(current.get("events") or [])
+                    uniq, seen = [], set()
+                    for ev in events:
+                        key = ev.get("n")
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        uniq.append(ev)
+                    render_reasoning(uniq[-16:], expanded_live=True)
+                    started = current.get("started_at") or time.time()
+                    elapsed = max(0.0, time.time() - started)
+                    active_provider = current.get("provider") or "?"
+                    active_model = current.get("model") or "?"
+                    st.caption(
+                        f"⏱ En cours depuis {elapsed:.0f} s — {len(uniq)} étape(s) journalisée(s)… "
+                        f"Moteur : {active_provider} ({active_model})"
+                    )
+                    if uniq:
+                        st.caption(uniq[-1].get("detail") or "")
+                if current.get("done"):
+                    _rerun_app()
+
+            _poll_audit()
 
     if st.button("▶ Lancer l'audit", type="primary", disabled=not can_run):
         # Automatique : ne jamais imposer le type du manifeste. Le type n'est forcé que si l'utilisateur le choisit.
@@ -340,7 +361,11 @@ with tab_import:
             fpath = dataset_root / rel
             fname, payload = Path(rel).name, fpath.read_bytes()
         cancel = threading.Event()
-        box = {"events": [], "run": None, "error": None, "done": False}
+        box = {
+            "events": [], "run": None, "error": None, "done": False,
+            "started_at": time.time(),
+            "provider": provider, "model": model,
+        }
         runtime = config.get_runtime()
         events_lock = threading.Lock()
 

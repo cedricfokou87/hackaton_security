@@ -368,8 +368,20 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
     provider = config.detect_provider()
     model = _remembered_gemini_model if provider == "gemini" and _remembered_gemini_model else config.current_model(provider)
 
+    def _journal_in_flight():
+        if journal is None:
+            return
+        journal.add(
+            "outil",
+            f"Appel en cours vers {provider} ({model}) pour {tool['name']}…",
+            kind="outil",
+            title="Appel en cours",
+            resources={"fournisseur": provider, "modele": model, "outil": tool["name"], "en_cours": True},
+        )
+
     if provider == "demo":
         from . import demo
+        _journal_in_flight()
         t0 = time.time()
         out, usage = demo.call_tool(system, user, tool, max_tokens=max_tokens)
         if journal is not None:
@@ -389,6 +401,7 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
             "Saisissez la clé dans la barre latérale, renseignez la variable d'environnement, ou activez le Mode Démo."
         )
 
+    _journal_in_flight()
     t0 = time.time()
     if provider == "gemini":
         chain = gemini_fallback_chain(model)
