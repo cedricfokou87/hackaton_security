@@ -17,6 +17,17 @@ from . import config
 _clients: dict[str, Any] = {}
 _http_lock = threading.Lock()
 _active_http = None
+_remembered_gemini_model: str | None = None
+
+
+def begin_audit():
+    """Oublie le modèle Gemini de l'audit précédent."""
+    global _remembered_gemini_model
+    _remembered_gemini_model = None
+
+
+def remembered_gemini_model() -> str | None:
+    return _remembered_gemini_model
 
 
 class LLMError(RuntimeError):
@@ -68,12 +79,15 @@ def _is_transient(exc: Exception) -> bool:
 
 def _is_unavailable(exc: Exception) -> bool:
     msg = str(exc).lower()
-    return any(c in msg for c in ("503", "429", "unavailable", "overloaded", "high demand", "resource_exhausted"))
+    return any(c in msg for c in (
+        "503", "429", "404", "unavailable", "overloaded", "high demand", "resource_exhausted",
+        "not found", "is not found", "update your code",
+    ))
 
 
-def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=None):
+def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=None, attempts: int | None = None):
     """Réessaie les erreurs transitoires avec un backoff exponentiel."""
-    attempts = max(1, config.LLM_MAX_RETRIES)
+    attempts = max(1, attempts if attempts is not None else config.LLM_MAX_RETRIES)
     last = None
     for i in range(attempts):
         _check_cancel(cancel_event)
@@ -277,9 +291,10 @@ def gemini_fallback_chain(model: str) -> list[str]:
 
 def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journal=None, cancel_event=None):
     """Retourne (sortie_structurée, usage{input_tokens, output_tokens})."""
+    global _remembered_gemini_model
     _check_cancel(cancel_event)
     provider = config.detect_provider()
-    model = config.current_model(provider)
+    model = _remembered_gemini_model if provider == "gemini" and _remembered_gemini_model else config.current_model(provider)
 
     if provider == "demo":
         from . import demo
@@ -312,8 +327,10 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                 out, usage = _with_retry(
                     lambda candidate=candidate: _gemini_call(system, user, tool, max_tokens, candidate, cancel_event=cancel_event),
                     journal=journal, label=f"gemini/{candidate}/{tool['name']}", cancel_event=cancel_event,
+                    attempts=config.GEMINI_MAX_RETRIES,
                 )
                 model = candidate
+                _remembered_gemini_model = candidate
                 break
             except AuditCancelled:
                 raise
@@ -321,14 +338,15 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                 last = e
                 if i + 1 < len(chain) and _is_unavailable(e):
                     nxt = chain[i + 1]
+                    code = "404" if "404" in str(e) else ("429" if "429" in str(e) else "503")
                     if journal is not None:
                         journal.add(
                             "repli",
-                            f"{candidate} indisponible (503) → bascule automatique sur {nxt}",
+                            f"{candidate} indisponible ({code}) → bascule automatique sur {nxt}",
                             status="alerte",
                             kind="retry",
                             title="Bascule de modèle Gemini",
-                            resources={"modele_indisponible": candidate, "modele_suivant": nxt},
+                            resources={"modele_indisponible": candidate, "modele_suivant": nxt, "code": code},
                         )
                     continue
                 raise

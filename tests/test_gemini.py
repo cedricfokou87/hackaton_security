@@ -148,6 +148,7 @@ assert isinstance(err.get("e"), llm.AuditCancelled)
 ok("cancel_event interrompt l'appel HTTP en cours")
 
 # Bascule 503 vers le modèle suivant
+llm.begin_audit()
 config.set_runtime(provider="gemini", model="gemini-3.8-flash", demo=False, api_key="")
 os.environ["GEMINI_API_KEY"] = "test-key-env"
 urls = []
@@ -175,8 +176,42 @@ finally:
     config.LLM_RETRY_BASE_S = old_base
 assert out["status"] == "ecart"
 assert any("gemini-3.8-flash" in u for u in urls)
-assert any("gemini-2.5-flash-lite" in u or "gemini-2.5-flash" in u for u in urls)
+assert any("gemini-3.5-flash-lite" in u for u in urls)
 assert any("bascule automatique" in e["detail"] for e in journal.events)
+assert llm.remembered_gemini_model() == "gemini-3.5-flash-lite"
 ok("HTTP 503 : bascule automatique vers le modèle Gemini suivant")
+
+# Le modèle de repli est mémorisé pour l'appel suivant
+urls.clear()
+FakeClient.handler = post_503_then_ok
+httpx.Client = FakeClient
+try:
+    llm.call_tool("systeme", "utilisateur", TOOL, journal=Journal())
+finally:
+    httpx.Client = original
+assert urls and all("gemini-3.5-flash-lite" in u for u in urls)
+assert not any("gemini-3.8-flash" in u for u in urls)
+ok("le modèle de repli est réutilisé pour le reste de l'audit")
+
+# HTTP 404 (modèle retiré) bascule aussi
+llm.begin_audit()
+config.set_runtime(provider="gemini", model="gemini-3.5-flash-lite", demo=False)
+urls.clear()
+
+def post_404_then_ok(url, params=None, json=None, timeout=None):
+    urls.append(url)
+    if "gemini-3.5-flash-lite" in url:
+        return FakeResp(404, text="models/gemini-3.5-flash-lite is not found. Please update your code")
+    return FakeResp(200, SUCCESS)
+
+FakeClient.handler = post_404_then_ok
+httpx.Client = FakeClient
+try:
+    out, _ = llm.call_tool("systeme", "utilisateur", TOOL, journal=Journal())
+finally:
+    httpx.Client = original
+assert out["status"] == "ecart"
+assert any("gemini-3.8-flash" in u for u in urls)
+ok("HTTP 404 : bascule vers l'autre modèle Gemini actif")
 
 print("\nTOUS LES TESTS GEMINI PASSENT")

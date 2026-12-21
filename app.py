@@ -293,8 +293,19 @@ with tab_import:
                 ss.cancel_event.set()
             from core import llm as llm_mod
             llm_mod.request_cancel()
-        st.markdown("##### Raisonnement de l'agent en temps réel")
-        render_reasoning(list(box.get("events") or [])[-16:], expanded_live=True)
+        live_placeholder = st.empty()
+        with live_placeholder.container():
+            st.markdown("##### Raisonnement de l'agent en temps réel")
+            events = list(box.get("events") or [])
+            # Une entrée de journal n'est affichée qu'une fois, même si le sondage se répète.
+            uniq, seen = [], set()
+            for ev in events:
+                key = ev.get("n")
+                if key in seen:
+                    continue
+                seen.add(key)
+                uniq.append(ev)
+            render_reasoning(uniq[-16:], expanded_live=True)
         if not box.get("done"):
             time.sleep(0.4)
             st.rerun()

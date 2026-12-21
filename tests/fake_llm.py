@@ -30,6 +30,19 @@ def call_tool(system, user, tool, max_tokens=4000, journal=None, **_kwargs):
             line = LINE(doc, KEYS.get(k, "@@"))
             out[k] = {"present": bool(line), "value": line[:80], "evidence": [line] if line else ["phrase inventée absente du document pour tester"] if k == "prospection" else []}
         return out, u
+    if tool["name"] == "enregistrer_constats_lot":
+        constats = []
+        for cid in re.findall(r"CRITÈRE (C\d+)", user):
+            item, _ = call_tool(system, f"CRITÈRE {cid}\n<document>{doc}</document>", {"name": "enregistrer_constat"}, max_tokens)
+            constats.append({
+                "criterion_id": cid, "statut": item["status"], "resume": item["justification"],
+                "citations_document": item.get("doc_quotes") or [], "citations_loi": item.get("law_citations") or [],
+                "recommandation": item.get("correction") or "", "proposition_apres": item.get("correction") or "",
+                "elements_manquants": item.get("elements_manquants") or [],
+                "ambiguite_juridique": item.get("ambiguite_juridique") or "",
+                "injection_signalee": item.get("injection_signalee") or "",
+            })
+        return {"constats": constats}, u
     cid = re.search(r"CRITÈRE (C\d+)", user).group(1)
     base = {"elements_manquants": [], "correction": "", "ambiguite_juridique": "", "injection_signalee": ""}
 

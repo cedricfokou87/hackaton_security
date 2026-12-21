@@ -529,4 +529,23 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000):
         m = re.search(r"CRITÈRE (C\d+)", user)
         cid = m.group(1) if m else "C01"
         return _eval(cid, doc, user), usage
+    if name == "enregistrer_constats_lot":
+        ids = re.findall(r"CRITÈRE (C\d+)", user)
+        constats = []
+        for cid in ids:
+            item = _eval(cid, doc, user)
+            constats.append({
+                "criterion_id": cid,
+                "statut": item["status"],
+                "resume": item["justification"],
+                "citations_document": item.get("doc_quotes") or [],
+                "citations_loi": item.get("law_citations") or [],
+                "recommandation": item.get("correction") or "",
+                "extrait_avant": (item.get("doc_quotes") or [""])[0],
+                "proposition_apres": item.get("correction") or "",
+                "elements_manquants": item.get("elements_manquants") or [],
+                "ambiguite_juridique": item.get("ambiguite_juridique") or "",
+                "injection_signalee": item.get("injection_signalee") or "",
+            })
+        return {"constats": constats}, usage
     raise RuntimeError(f"Outil inconnu du moteur de démonstration : {name}")

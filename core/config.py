@@ -30,8 +30,8 @@ PROVIDERS = {
     "gemini": {
         "label": "Google Gemini",
         "env_key": "GEMINI_API_KEY",
-        "default_model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-        "models": ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
+        "default_model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
     },
     "groq": {
         "label": "Groq (compatible OpenAI)",
@@ -63,8 +63,11 @@ LLM_TIMEOUT_S = _read_timeout()
 # 0 = pas de réflexion longue, pour garder les appels d'outil JSON rapides
 GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET", "0"))
 
-# Boucle d'auto-correction des citations (1 ou 2 tentatives supplémentaires)
-MAX_CORRECTION_RETRIES = int(os.getenv("MAX_CORRECTION_RETRIES", "2"))
+# Boucle d'auto-correction des citations (1 essai ciblé après un lot, pour rester rapide)
+MAX_CORRECTION_RETRIES = int(os.getenv("MAX_CORRECTION_RETRIES", "1"))
+EVAL_BATCH_SIZE = int(os.getenv("EVAL_BATCH_SIZE", "8"))
+# Réessais Gemini avant bascule de modèle : 2 tentatives, pauses 1 s puis 2 s
+GEMINI_MAX_RETRIES = int(os.getenv("GEMINI_MAX_RETRIES", "2"))
 
 STATUSES = ["conforme", "ecart", "information_manquante", "indetermine", "non_applicable"]
 STATUS_LABEL = {
