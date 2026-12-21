@@ -19,7 +19,7 @@ PROVIDERS = {
         "label": "Anthropic",
         "env_key": "ANTHROPIC_API_KEY",
         "default_model": os.getenv("MODEL", "claude-sonnet-4-5"),
-        "models": ["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "claude-sonnet-5-5"],
+        "models": ["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
     },
     "openai": {
         "label": "OpenAI",
@@ -37,7 +37,7 @@ PROVIDERS = {
         "label": "Groq (compatible OpenAI)",
         "env_key": "GROQ_API_KEY",
         "default_model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
     },
 }
 

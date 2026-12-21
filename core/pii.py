@@ -144,7 +144,12 @@ class PiiSession:
                 continue
             if kind == "telephone":
                 digits = re.sub(r"\D", "", raw)
-                if len(digits) < 8:
+                if len(digits) < 8 or len(digits) > 15:
+                    continue
+                # Écarte les dates et numéros de loi (2024/017) pris pour un téléphone.
+                if re.fullmatch(r"20\d{2}", digits[:4]) and len(digits) <= 8:
+                    continue
+                if "/" in raw or re.search(r"\b20\d{2}\b", raw):
                     continue
             taken.append((start, end))
             chosen.append((start, end, kind, raw))

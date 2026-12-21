@@ -540,7 +540,7 @@ def evaluate_in_batches(run: AuditRun, doc: str, doc_type: str, doc_label: str, 
         t0 = time.time()
         parsed = {}
         try:
-            out, usage = _call(run, EVAL_SYSTEM, prompt, prompts.batch_tool(), max_tokens=8000)
+            out, usage = _call(run, EVAL_SYSTEM, prompt, prompts.batch_tool(), max_tokens=12000)
             run.add_usage(usage)
             for item in (out or {}).get("constats") or []:
                 cid = str(item.get("criterion_id") or "")

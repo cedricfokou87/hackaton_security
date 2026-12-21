@@ -7,7 +7,9 @@ Un événement d'annulation permet d'interrompre un appel HTTP en cours.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import threading
 import time
 from typing import Any
@@ -40,6 +42,71 @@ class AuditCancelled(LLMError):
 
 def reset_clients():
     _clients.clear()
+
+
+def _cache_key(provider: str, api_key: str) -> str:
+    digest = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
+    return f"{provider}:{digest}:{config.LLM_TIMEOUT_S}"
+
+
+def friendly_error(provider: str, status: int | None, body: str) -> str:
+    """Message court en français ; le détail technique reste disponible séparément."""
+    detail = ""
+    try:
+        data = json.loads(body) if body and body.strip().startswith("{") else {}
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict):
+            detail = str(err.get("message") or err.get("status") or "")
+        elif isinstance(err, str):
+            detail = err
+    except json.JSONDecodeError:
+        detail = ""
+    labels = {
+        400: "La requête a été refusée par le fournisseur (schéma ou paramètre non accepté).",
+        401: "Clé API refusée. Vérifiez la clé saisie dans la barre latérale.",
+        403: "Accès refusé par le fournisseur. Vérifiez les droits de la clé.",
+        404: "Modèle introuvable ou retiré. Choisissez un autre modèle dans la liste.",
+        429: "Quota ou limite de débit atteint. Réessayez dans un instant.",
+        503: "Le fournisseur est temporairement indisponible (forte demande).",
+    }
+    base = labels.get(status or 0, f"Erreur du fournisseur {provider}.")
+    prefix = f"HTTP {status} — " if status else ""
+    if detail:
+        return f"{prefix}{base} Détail : {detail[:240]}"
+    return prefix + base
+
+
+_SCHEMA_DROP = {
+    "additionalProperties", "default", "minItems", "maxItems", "minimum", "maximum",
+    "$schema", "examples", "exclusiveMinimum", "exclusiveMaximum", "patternProperties",
+}
+
+
+def sanitize_gemini_schema(schema):
+    """Retire les clés JSON Schema refusées par Gemini, y compris les types union."""
+    if isinstance(schema, list):
+        return [sanitize_gemini_schema(x) for x in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {}
+    for k, v in schema.items():
+        if k in _SCHEMA_DROP:
+            continue
+        if k == "type" and isinstance(v, list):
+            non_null = [t for t in v if t != "null"]
+            out[k] = non_null[0] if non_null else "string"
+            continue
+        out[k] = sanitize_gemini_schema(v)
+    return out
+
+
+def parse_json_payload(text: str):
+    """Lit un JSON éventuellement entouré de balises Markdown."""
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    return json.loads(raw)
 
 
 def request_cancel():
@@ -124,7 +191,7 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
 
 def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: str):
     key = config.api_key_for("anthropic")
-    cache_key = f"anthropic:{key[:6]}:{config.LLM_TIMEOUT_S}"
+    cache_key = _cache_key("anthropic", key)
     if cache_key not in _clients:
         from anthropic import Anthropic
         _clients[cache_key] = Anthropic(api_key=key or None, timeout=_client_timeout())
@@ -147,7 +214,7 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
     import os
     provider = "groq" if groq else "openai"
     key = config.api_key_for(provider)
-    cache_key = f"{provider}:{key[:6]}:{config.LLM_TIMEOUT_S}"
+    cache_key = _cache_key(provider, key)
     if cache_key not in _clients:
         from openai import OpenAI
         if groq:
@@ -182,11 +249,14 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
     choice = resp.choices[0].message
     if choice.tool_calls:
         raw = choice.tool_calls[0].function.arguments
-        data = json.loads(raw) if isinstance(raw, str) else raw
+        try:
+            data = parse_json_payload(raw) if isinstance(raw, str) else raw
+        except json.JSONDecodeError as e:
+            raise LLMError("La réponse structurée du modèle est incomplète ou tronquée. Relancez l'audit.") from e
         return data, usage
     if choice.content:
         try:
-            return json.loads(choice.content), usage
+            return parse_json_payload(choice.content), usage
         except json.JSONDecodeError:
             pass
     raise LLMError("Le modèle n'a pas renvoyé de sortie structurée.")
@@ -238,7 +308,7 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
     if not api_key:
         raise LLMError("GEMINI_API_KEY (ou GOOGLE_API_KEY) absente.")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    schema = tool["input_schema"]
+    schema = sanitize_gemini_schema(tool["input_schema"])
     payload = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -258,7 +328,7 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
         payload["generationConfig"].pop("thinkingConfig", None)
         r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
     if r.status_code >= 400:
-        raise LLMError(f"Gemini HTTP {r.status_code} : {r.text[:300]}")
+        raise LLMError(friendly_error("gemini", r.status_code, r.text))
     data = r.json()
     usage_meta = data.get("usageMetadata") or {}
     usage = {
@@ -273,9 +343,11 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
                 if isinstance(args, str):
                     args = json.loads(args)
                 return args, usage
+            if part.get("thought"):
+                continue
             if part.get("text"):
                 try:
-                    return json.loads(part["text"]), usage
+                    return parse_json_payload(part["text"]), usage
                 except json.JSONDecodeError:
                     continue
     raise LLMError("Gemini n'a pas renvoyé de sortie structurée.")

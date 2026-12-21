@@ -88,13 +88,20 @@ def read_document(upload_report: dict, data: bytes) -> tuple[str, dict]:
     if kind == "pdf":
         from pypdf import PdfReader
 
-        reader = PdfReader(io.BytesIO(data))
-        meta["pages"] = len(reader.pages)
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            if getattr(reader, "is_encrypted", False):
+                raise ValueError("PDF chiffré : illisible. Retirez la protection avant l'import.")
+            meta["pages"] = len(reader.pages)
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"PDF illisible ou corrompu : {e}") from e
         if meta["pages"] > config.MAX_PDF_PAGES:
             raise ValueError(f"PDF trop long ({meta['pages']} pages > {config.MAX_PDF_PAGES}).")
         text = "\n".join((p.extract_text() or "") for p in reader.pages)
         if len(text.strip()) < config.MIN_TEXT_CHARS:
-            raise ValueError("PDF sans texte exploitable (scan ?). Faites un OCR avant l'import.")
+            raise ValueError("PDF sans texte exploitable (scan ou image seule). Faites un OCR avant l'import.")
     elif kind == "docx":
         from docx import Document
 
@@ -108,7 +115,10 @@ def read_document(upload_report: dict, data: bytes) -> tuple[str, dict]:
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            text = data.decode("latin-1")
+            try:
+                text = data.decode("cp1252")
+            except UnicodeDecodeError:
+                text = data.decode("latin-1")
     if len(text.strip()) < 50:
         raise ValueError("Document trop court pour être analysé.")
     if len(text) > config.MAX_TEXT_CHARS:

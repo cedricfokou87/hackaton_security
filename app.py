@@ -288,40 +288,47 @@ with tab_import:
     if ss.audit_running and ss.audit_box is not None:
         box = ss.audit_box
         st.info("Audit en cours. Vous pouvez l'arrêter à tout moment.")
+        # Le bouton reste hors du fragment : un clic provoque un rerun immédiat, sans attendre la fin de l'appel.
         if st.button("⏹ Arrêter la réflexion", type="primary"):
             if ss.cancel_event is not None:
                 ss.cancel_event.set()
             from core import llm as llm_mod
             llm_mod.request_cancel()
-        live_placeholder = st.empty()
-        with live_placeholder.container():
-            st.markdown("##### Raisonnement de l'agent en temps réel")
-            events = list(box.get("events") or [])
-            # Une entrée de journal n'est affichée qu'une fois, même si le sondage se répète.
-            uniq, seen = [], set()
-            for ev in events:
-                key = ev.get("n")
-                if key in seen:
-                    continue
-                seen.add(key)
-                uniq.append(ev)
-            render_reasoning(uniq[-16:], expanded_live=True)
-        if not box.get("done"):
-            time.sleep(0.4)
-            st.rerun()
-        ss.audit_running = False
-        new = box.get("run")
-        if new is None:
-            st.error(box.get("error") or "Audit interrompu.")
-        else:
-            ss.run = new
-            ss.live_events = new.journal.to_list()
-            if new.stop_reason == "arrete_utilisateur":
-                ss.flash = "Audit arrêté par l'utilisateur. Les étapes déjà journalisées sont conservées."
-            elif not new.stop_reason:
-                ss.uploader_key += 1
-                ss.flash = "Audit terminé. Le fichier a été retiré du sélecteur : le texte n'est plus conservé. Rapport à l'état BROUILLON : passez à l'onglet « Constats & validation »."
-            st.rerun()
+            st.warning("Arrêt demandé. L'appel en cours est interrompu.")
+
+        @st.fragment(run_every=0.5)
+        def _poll_audit():
+            current = ss.audit_box or {}
+            live_placeholder = st.empty()
+            with live_placeholder.container():
+                st.markdown("##### Raisonnement de l'agent en temps réel")
+                events = list(current.get("events") or [])
+                uniq, seen = [], set()
+                for ev in events:
+                    key = ev.get("n")
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    uniq.append(ev)
+                render_reasoning(uniq[-16:], expanded_live=True)
+            if current.get("done"):
+                st.rerun()
+
+        _poll_audit()
+        if box.get("done"):
+            ss.audit_running = False
+            new = box.get("run")
+            if new is None:
+                st.error(box.get("error") or "Audit interrompu.")
+            else:
+                ss.run = new
+                ss.live_events = new.journal.to_list()
+                if new.stop_reason == "arrete_utilisateur":
+                    ss.flash = "Audit arrêté par l'utilisateur. Les étapes déjà journalisées sont conservées."
+                elif not new.stop_reason:
+                    ss.uploader_key += 1
+                    ss.flash = "Audit terminé. Le fichier a été retiré du sélecteur : le texte n'est plus conservé. Rapport à l'état BROUILLON : passez à l'onglet « Constats & validation »."
+                st.rerun()
 
     if st.button("▶ Lancer l'audit", type="primary", disabled=not can_run):
         # Automatique : ne jamais imposer le type du manifeste. Le type n'est forcé que si l'utilisateur le choisit.
@@ -335,13 +342,18 @@ with tab_import:
         cancel = threading.Event()
         box = {"events": [], "run": None, "error": None, "done": False}
         runtime = config.get_runtime()
+        events_lock = threading.Lock()
 
         def _worker():
+            # Le thread ne touche jamais st.session_state : uniquement le dict partagé `box`.
             try:
                 config.set_runtime(**runtime)
+                def _on_event(ev):
+                    with events_lock:
+                        box["events"].append(ev)
                 box["run"] = pipeline.run_audit(
                     fname, payload, accept_suspect=accept_suspect, forced_type=forced,
-                    on_event=lambda ev: box["events"].append(ev), pii_enabled=pii_on, cancel_event=cancel,
+                    on_event=_on_event, pii_enabled=pii_on, cancel_event=cancel,
                 )
             except Exception as e:
                 box["error"] = str(e)
@@ -361,7 +373,11 @@ with tab_import:
             for e in (run.upload or {}).get("errors", []):
                 st.write(f"• {e}")
             if run.security.get("error"):
-                st.code(run.security["error"])
+                err = str(run.security["error"])
+                st.error(err.split(" Détail : ")[0])
+                if " Détail : " in err or len(err) > 180:
+                    with st.expander("Détail technique"):
+                        st.code(err)
         st.markdown("#### Vérification de l'upload")
         u = run.upload or {}
         st.write(f"**{u.get('filename')}** · {u.get('size', 0):,} octets · type détecté : {u.get('kind')} · SHA-256 `{(u.get('sha256') or '')[:16]}…`")
