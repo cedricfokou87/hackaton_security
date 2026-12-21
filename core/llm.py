@@ -48,6 +48,117 @@ class AuditCancelled(LLMError):
     """L'utilisateur a demandé l'arrêt de l'audit."""
 
 
+class QuotaExceededError(LLMError):
+    """Quota ou limite d'usage atteint : inutile de relancer le même modèle."""
+
+    def __init__(self, message: str, *, provider: str, model: str, retry_after_s=None, hard_quota: bool = False, detail: str = ""):
+        super().__init__(message)
+        self.provider = provider
+        self.model = model
+        self.retry_after_s = retry_after_s
+        self.hard_quota = hard_quota
+        self.detail = detail
+
+
+_rate_limit_local = threading.local()
+_HARD_QUOTA_MARKERS = (
+    "exceeded your current quota",
+    "insufficient_quota",
+    "credit balance",
+    "limit: 0",
+    "quota_exceeded",
+    "billing",
+    "daily limit",
+    "per day",
+)
+
+
+def last_rate_limit_info() -> dict:
+    return dict(getattr(_rate_limit_local, "info", {}) or {})
+
+
+def _header_map(headers) -> dict:
+    if not headers:
+        return {}
+    try:
+        items = headers.items()
+    except Exception:
+        return {}
+    return {str(k).lower(): str(v) for k, v in items}
+
+
+def capture_rate_limit_headers(headers) -> dict:
+    mapped = _header_map(headers)
+    info = {}
+    for key in (
+        "x-ratelimit-remaining-requests",
+        "x-ratelimit-limit-requests",
+        "x-ratelimit-remaining-tokens",
+        "x-ratelimit-limit-tokens",
+        "retry-after",
+    ):
+        if key in mapped and mapped[key] != "":
+            info[key] = mapped[key]
+    if info:
+        _rate_limit_local.info = info
+    return info
+
+
+def _parse_retry_after(headers, body: str):
+    mapped = _header_map(headers)
+    raw = mapped.get("retry-after")
+    if raw:
+        try:
+            return max(0, int(float(raw)))
+        except ValueError:
+            pass
+    text = body or ""
+    match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', text)
+    if match:
+        return max(0, int(float(match.group(1))))
+    match = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", text)
+    if match:
+        return max(0, int(float(match.group(1))))
+    return None
+
+
+def _detect_quota_error(provider: str, status, body: str, headers=None) -> dict | None:
+    """Repère un quota dur ou une limite 429, avec le délai de réessai s'il est fourni."""
+    text = (body or "").lower()
+    retry_after_s = _parse_retry_after(headers, body or "")
+    hard = any(marker in text for marker in _HARD_QUOTA_MARKERS)
+    resource = "resource_exhausted" in text or "resource exhausted" in text
+    if resource and (retry_after_s is None or retry_after_s > 60):
+        hard = True
+    if status == 429 or hard or resource or "rate limit" in text:
+        return {
+            "hard_quota": bool(hard),
+            "retry_after_s": retry_after_s,
+            "detail": (body or "")[:400],
+            "provider": provider,
+        }
+    return None
+
+
+def quota_error_from_http(provider: str, model: str, status, body: str, headers=None) -> QuotaExceededError | None:
+    capture_rate_limit_headers(headers)
+    detected = _detect_quota_error(provider, status, body, headers)
+    if not detected:
+        return None
+    kind = "Quota journalier ou crédit épuisé" if detected["hard_quota"] else "Limite de débit atteinte"
+    delay = detected["retry_after_s"]
+    suffix = f" Réessayez dans ~{delay} s." if delay is not None else ""
+    message = f"{kind} pour {provider} ({model}).{suffix}"
+    return QuotaExceededError(
+        message,
+        provider=provider,
+        model=model,
+        retry_after_s=delay,
+        hard_quota=detected["hard_quota"],
+        detail=detected["detail"],
+    )
+
+
 def reset_clients():
     _clients.clear()
 
@@ -272,6 +383,8 @@ def _httpx_timeout():
 
 
 def _is_transient(exc: Exception) -> bool:
+    if isinstance(exc, QuotaExceededError):
+        return not exc.hard_quota and (exc.retry_after_s is None or exc.retry_after_s <= 20)
     msg = str(exc).lower()
     codes = ("429", "500", "502", "503", "504", "timeout", "timed out", "temporarily",
              "overloaded", "rate limit", "connection", "unavailable", "high demand")
@@ -302,6 +415,8 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
             if cancel_event is not None and cancel_event.is_set():
                 request_cancel(cancel_event)
                 raise AuditCancelled("Audit arrêté par l'utilisateur") from e
+            if isinstance(e, QuotaExceededError) and (e.hard_quota or (e.retry_after_s is not None and e.retry_after_s > 20)):
+                raise
             transient = _is_transient(e)
             if journal is not None:
                 journal.add(
@@ -321,6 +436,8 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
             while time.time() < deadline:
                 _check_cancel(cancel_event)
                 time.sleep(0.1)
+    if isinstance(last, QuotaExceededError):
+        raise last
     raise LLMError(f"Échec de l'appel au modèle après {attempts} tentative(s) : {last}") from last
 
 
@@ -511,7 +628,11 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
             + schema_txt
         )
         r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
+    capture_rate_limit_headers(getattr(r, "headers", None))
     if r.status_code >= 400:
+        quota = quota_error_from_http("gemini", model, r.status_code, r.text, getattr(r, "headers", None))
+        if quota is not None and (quota.hard_quota or r.status_code == 429):
+            raise quota
         raise LLMError(friendly_error("gemini", r.status_code, r.text))
     data = r.json()
     usage_meta = data.get("usageMetadata") or {}
@@ -620,6 +741,21 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                 break
             except AuditCancelled:
                 raise
+            except QuotaExceededError as e:
+                last = e
+                if i + 1 < len(chain):
+                    nxt = chain[i + 1]
+                    if journal is not None:
+                        journal.add(
+                            "repli",
+                            f"{candidate} indisponible (429) → bascule automatique sur {nxt}",
+                            status="alerte",
+                            kind="retry",
+                            title="Bascule de modèle Gemini",
+                            resources={"modele_indisponible": candidate, "modele_suivant": nxt, "code": "429"},
+                        )
+                    continue
+                raise
             except Exception as e:
                 last = e
                 if i + 1 < len(chain) and _is_unavailable(e):
@@ -637,16 +773,39 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                     continue
                 raise
         if out is None:
+            if isinstance(last, QuotaExceededError):
+                raise last
             raise LLMError(f"Échec de l'appel Gemini après bascule de modèles : {last}")
     else:
         def _invoke():
-            if provider == "anthropic":
-                return _anthropic_call(system, user, tool, max_tokens, model, cancel_event=cancel_event)
-            if provider in {"openai", "groq", "xai", "openrouter", "custom"}:
-                return _openai_compatible_call(system, user, tool, max_tokens, model, provider=provider, cancel_event=cancel_event)
-            raise LLMError(f"Fournisseur inconnu : {provider}")
+            try:
+                if provider == "anthropic":
+                    return _anthropic_call(system, user, tool, max_tokens, model, cancel_event=cancel_event)
+                if provider in {"openai", "groq", "xai", "openrouter", "custom"}:
+                    return _openai_compatible_call(system, user, tool, max_tokens, model, provider=provider, cancel_event=cancel_event)
+                raise LLMError(f"Fournisseur inconnu : {provider}")
+            except AuditCancelled:
+                raise
+            except QuotaExceededError:
+                raise
+            except Exception as e:
+                status = getattr(e, "status_code", None)
+                body = str(e)
+                headers = getattr(getattr(e, "response", None), "headers", None)
+                quota = quota_error_from_http(provider, model, status, body, headers)
+                if quota is not None and (quota.hard_quota or status == 429 or "429" in body):
+                    raise quota from e
+                raise
 
-        out, usage = _with_retry(_invoke, journal=journal, label=f"{provider}/{tool['name']}", cancel_event=cancel_event)
+        try:
+            out, usage = _with_retry(_invoke, journal=journal, label=f"{provider}/{tool['name']}", cancel_event=cancel_event)
+        except QuotaExceededError:
+            raise
+        except LLMError as e:
+            quota = quota_error_from_http(provider, model, 429 if "429" in str(e) else None, str(e))
+            if quota is not None:
+                raise quota from e
+            raise
 
     if journal is not None:
         journal.add(

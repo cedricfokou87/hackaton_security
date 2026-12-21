@@ -64,6 +64,7 @@ ss.setdefault("cancel_event", None)
 ss.setdefault("api_key_session", "")
 ss.setdefault("api_keys", {})
 ss.setdefault("confirm_accept_all", False)
+ss.setdefault("audit_checkpoint", None)
 
 ICON = {"critique": "🟥", "haute": "🟧", "moyenne": "🟨", "faible": "🟩", "à qualifier": "⬜", "aucun": "✅"}
 STATUS_ICON = {"conforme": "✅", "ecart": "❌", "information_manquante": "❓", "indetermine": "⚖️", "non_applicable": "➖", "rejete": "🚫"}
@@ -74,6 +75,7 @@ STOP_MSG = {
     "hors_perimetre": "Document hors périmètre ou type incertain : choisissez le type manuellement.",
     "erreur_modele": "Erreur lors de l'appel au modèle.",
     "arrete_utilisateur": "Audit arrêté par l'utilisateur.",
+    "quota_atteint": "Capacité d'usage (quota) du modèle atteinte.",
 }
 STEP_LABEL = {
     "upload": "Vérification de l'upload",
@@ -91,6 +93,7 @@ STEP_LABEL = {
     "score": "Score et métriques",
     "purge": "Purge mémoire",
     "etat": "État du rapport",
+    "reprise": "Reprise de l'audit",
     "revue_humaine": "Contrôle humain",
     "validation": "Validation",
     "export": "Export",
@@ -111,6 +114,7 @@ def reset_session():
     if ss.get("cancel_event") is not None:
         ss.cancel_event.set()
     ss.run = None
+    ss.audit_checkpoint = None
     ss.uploader_key += 1
     ss.flash = None
     ss.live_events = []
@@ -271,6 +275,20 @@ with st.sidebar:
     )
 
     st.caption(f"Fournisseur : `{provider}` · modèle `{model}` · prompts {config.PROMPT_VERSION}")
+    rate = getattr(run, "rate_limit", None) or {}
+    if rate:
+        req = rate.get("x-ratelimit-remaining-requests")
+        req_lim = rate.get("x-ratelimit-limit-requests")
+        tok = rate.get("x-ratelimit-remaining-tokens")
+        bits = []
+        if req is not None and req_lim is not None:
+            bits.append(f"{req}/{req_lim} requêtes")
+        elif req is not None:
+            bits.append(f"{req} requêtes restantes")
+        if tok is not None:
+            bits.append(f"{tok} jetons")
+        if bits:
+            st.caption("Quota API restant : " + " · ".join(bits))
     if run and not run.stop_reason:
         wf = run.workflow
         st.divider()
@@ -352,6 +370,10 @@ with tab_import:
             else:
                 ss.run = new
                 ss.live_events = new.journal.to_list()
+                if new.stop_reason in ("quota_atteint", "erreur_modele", "arrete_utilisateur") and getattr(new, "checkpoint", None):
+                    ss.audit_checkpoint = new.checkpoint
+                else:
+                    ss.audit_checkpoint = None
                 if new.stop_reason == "arrete_utilisateur":
                     ss.flash = "Audit arrêté par l'utilisateur. Les étapes déjà journalisées sont conservées."
                 elif not new.stop_reason:
@@ -393,6 +415,9 @@ with tab_import:
                     )
                     if uniq:
                         st.caption(uniq[-1].get("detail") or "")
+                    recent = " ".join((ev.get("detail") or "") + " " + (ev.get("title") or "") for ev in uniq[-8:]).lower()
+                    if "429" in recent or "quota" in recent or "limite de débit" in recent:
+                        st.warning("⚠ Limite d'usage (429) signalée par le fournisseur — bascule ou arrêt automatique en cours…")
                 if current.get("done"):
                     _rerun_app()
 
@@ -438,6 +463,7 @@ with tab_import:
                 box["done"] = True
 
         ss.run = None
+        ss.audit_checkpoint = None
         ss.confirm_accept_all = False
         ss.live_events = []
         ss.cancel_event = cancel
@@ -447,7 +473,18 @@ with tab_import:
         st.rerun()
     run = ss.run
     if run:
-        if run.stop_reason:
+        if run.stop_reason == "quota_atteint":
+            info = getattr(run, "quota_info", None) or {}
+            kind = "quota journalier ou crédit épuisé" if info.get("hard_quota") else "limite de débit"
+            delay = info.get("retry_after_s")
+            delay_txt = f" Réessayez dans ~{delay} s." if delay is not None else ""
+            st.error(
+                f"Capacité d'usage atteinte pour {info.get('provider') or run.provider} "
+                f"({info.get('model') or run.model}) : {kind}.{delay_txt} "
+                "Changez de modèle ou de fournisseur dans la barre latérale (Groq, xAI, OpenRouter) "
+                "ou activez le Mode Démo pour continuer sans attendre."
+            )
+        elif run.stop_reason:
             st.error(STOP_MSG.get(run.stop_reason, run.stop_reason))
             for e in (run.upload or {}).get("errors", []):
                 st.write(f"• {e}")
@@ -457,6 +494,56 @@ with tab_import:
                 if " Détail : " in err or len(err) > 180:
                     with st.expander("Détail technique"):
                         st.code(err)
+        if run.stop_reason in ("quota_atteint", "erreur_modele", "arrete_utilisateur") and ss.get("audit_checkpoint") and not ss.audit_running:
+            cp = ss.audit_checkpoint
+            done_n = len(cp.get("findings_by_id") or {})
+            total_n = len(pipeline.CRITERIA)
+            parts = []
+            if cp.get("doctype"):
+                parts.append("classification ✓")
+            if cp.get("extraction"):
+                parts.append("extraction ✓")
+            parts.append(f"{done_n}/{total_n} critères évalués")
+            st.info("Progression conservée en mémoire : " + ", ".join(parts))
+            resume_disabled = (not demo_mode) and (not config.provider_has_key(provider))
+            if st.button(
+                f"▶ Reprendre l'audit avec le moteur actuel ({provider} · {model})",
+                type="primary",
+                disabled=resume_disabled,
+            ):
+                cancel = threading.Event()
+                box = {
+                    "events": [], "run": None, "error": None, "done": False,
+                    "started_at": time.time(),
+                    "provider": provider, "model": model,
+                }
+                runtime = config.get_runtime()
+                events_lock = threading.Lock()
+                saved = cp
+
+                def _resume_worker():
+                    try:
+                        config.bind_thread_runtime(runtime)
+                        def _on_event(ev):
+                            with events_lock:
+                                box["events"].append(ev)
+                        box["run"] = pipeline.run_audit(
+                            saved.get("filename") or "document", b"",
+                            checkpoint=saved, on_event=_on_event, cancel_event=cancel,
+                        )
+                    except Exception as e:
+                        box["error"] = str(e)
+                    finally:
+                        config.unbind_thread_runtime()
+                        box["done"] = True
+
+                ss.run = None
+                ss.live_events = []
+                ss.cancel_event = cancel
+                ss.audit_box = box
+                ss.audit_running = True
+                threading.Thread(target=_resume_worker, daemon=True).start()
+                st.rerun()
         st.markdown("#### Vérification de l'upload")
         u = run.upload or {}
         st.write(f"**{u.get('filename')}** · {u.get('size', 0):,} octets · type détecté : {u.get('kind')} · SHA-256 `{(u.get('sha256') or '')[:16]}…`")

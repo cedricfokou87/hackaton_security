@@ -71,6 +71,36 @@ N'omets aucun criterion_id du lot.
 </document>"""
 
 
+def build_group_correction_prompt(criteria: list[dict], doc: str, findings: dict, doc_label: str) -> str:
+    """Consigne d'auto-correction groupée : un seul appel pour tous les critères en échec."""
+    blocks = []
+    for c in criteria:
+        finding = findings.get(c["id"]) or {}
+        arts = "\n".join(f"Article {a} : {ARTICLES[a]['texte']}" for a in c["articles"] if a in ARTICLES)
+        issues = "\n".join(f"- {i}" for i in finding.get("verification_issues") or []) or "- citations non vérifiées"
+        blocks.append(
+            f"""CRITÈRE {c['id']} : {c['label']}
+ERREURS DE VÉRIFICATION
+{issues}
+CONSTAT PRÉCÉDENT
+statut={finding.get("status")}
+justification={finding.get("justification")}
+ARTICLES AUTORISÉS
+{arts}"""
+        )
+    joined = "\n\n-----\n\n".join(blocks)
+    ids = ", ".join(c["id"] for c in criteria)
+    return f"""AUTO-CORRECTION GROUPÉE des critères ({ids}) pour un document de type : {doc_label}.
+Le vérificateur PAR CODE a rejeté des preuves. Pour CHAQUE critère, renvoie un objet dans constats avec criterion_id exact,
+des citations mot pour mot, et un statut prudent. N'omets aucun criterion_id.
+
+{joined}
+
+<document>
+{doc}
+</document>"""
+
+
 def normalize_batch_item(item: dict) -> dict:
     """Ramène un constat de lot au format interne du pipeline."""
     from .llm import as_str_list, coerce_status
