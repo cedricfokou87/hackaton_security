@@ -156,8 +156,7 @@ def _line(doc: str, prefix: str) -> str:
 def _classify(doc: str) -> dict:
     h = doctype.heuristic(doc)
     typ = h["best"]
-    score = h["scores"].get(typ, 0) if typ != "autre" else 0.2
-    conf = 0.88 if typ != "autre" and score >= 0.18 else 0.35
+    conf = float(h.get("confidence") or doctype.calibrated_confidence(h["scores"], typ))
     labels = {
         "fiche_registre": "Le document présente la structure d'une fiche de registre (responsable, finalités, données, durées).",
         "formulaire_collecte": "Le document ressemble à un formulaire de collecte (champs, consentement, signature).",

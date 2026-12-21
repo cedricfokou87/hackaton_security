@@ -81,12 +81,26 @@ class AuditRun:
         }
 
 
+class AuditCancelled(Exception):
+    """Arrêt demandé par l'utilisateur."""
+
+
+def _cancelled(cancel_event) -> bool:
+    return cancel_event is not None and cancel_event.is_set()
+
+
 def _call(run: AuditRun, system: str, user: str, tool: dict, max_tokens: int = 4000):
     """Appel modèle compatible avec les faux LLM de test (signature historique)."""
+    cancel_event = getattr(run, "cancel_event", None)
+    if _cancelled(cancel_event):
+        raise AuditCancelled("Audit arrêté par l'utilisateur")
     try:
-        return llm.call_tool(system, user, tool, max_tokens=max_tokens, journal=run.journal)
+        return llm.call_tool(system, user, tool, max_tokens=max_tokens, journal=run.journal, cancel_event=cancel_event)
     except TypeError:
-        return llm.call_tool(system, user, tool, max_tokens=max_tokens)
+        try:
+            return llm.call_tool(system, user, tool, max_tokens=max_tokens, journal=run.journal)
+        except TypeError:
+            return llm.call_tool(system, user, tool, max_tokens=max_tokens)
 
 
 # =========================================================================== extraction
@@ -529,13 +543,23 @@ def _restore_pii(run: AuditRun):
 
 # =========================================================================== orchestration
 def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
-              progress=None, on_event=None, pii_enabled: bool | None = None) -> AuditRun:
+              progress=None, on_event=None, pii_enabled: bool | None = None, cancel_event=None) -> AuditRun:
     p = progress or (lambda *_: None)
     run = AuditRun(filename)
+    run.cancel_event = cancel_event
     if on_event:
         run.journal.on_event = on_event
     J = run.journal
     use_pii = config.pii_enabled() if pii_enabled is None else bool(pii_enabled)
+
+    def _stop_if_cancelled():
+        if _cancelled(cancel_event):
+            llm.request_cancel()
+            run.stop_reason = "arrete_utilisateur"
+            J.add("arret", "Audit arrêté par l'utilisateur.", status="refus", title="Arrêt demandé")
+            run.purge_document()
+            return True
+        return False
 
     p("Vérification de l'upload")
     t0 = time.time()
@@ -546,6 +570,8 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
           duration_ms=int((time.time() - t0) * 1000), title="Vérification de l'upload")
     if not up["ok"]:
         run.stop_reason = "upload_refuse"
+        return run
+    if _stop_if_cancelled():
         return run
 
     p("Lecture du document")
@@ -581,6 +607,8 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
         run.stop_reason = "injection_suspecte"
         J.add("securite", "Analyse suspendue : l'utilisateur doit confirmer explicitement pour continuer.", status="refus")
         run.purge_document()
+        return run
+    if _stop_if_cancelled():
         return run
 
     # Pseudonymisation avant tout envoi à un modèle externe (le Mode Démo n'envoie rien, mais on masque quand même
@@ -628,13 +656,27 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
         run.extraction = extract(run, llm_text, label)
 
         p("Évaluation critère par critère")
-        # En présence d'un rappel live (interface), on évalue séquentiellement pour diffuser le raisonnement.
-        if on_event:
-            run.findings = [evaluate_one(run, c, llm_text, run.doctype["type"], label) for c in CRITERIA]
+        # Séquentiel si l'interface suit le raisonnement ou si un arrêt peut être demandé.
+        if on_event or cancel_event is not None:
+            run.findings = []
+            for c in CRITERIA:
+                if _stop_if_cancelled():
+                    return run
+                run.findings.append(evaluate_one(run, c, llm_text, run.doctype["type"], label))
         else:
             with ThreadPoolExecutor(max_workers=6) as ex:
                 run.findings = list(ex.map(lambda c: evaluate_one(run, c, llm_text, run.doctype["type"], label), CRITERIA))
+    except (AuditCancelled, llm.AuditCancelled):
+        run.stop_reason = "arrete_utilisateur"
+        J.add("arret", "Audit arrêté par l'utilisateur.", status="refus", title="Arrêt demandé")
+        run.purge_document()
+        return run
     except Exception as e:
+        if _cancelled(cancel_event):
+            run.stop_reason = "arrete_utilisateur"
+            J.add("arret", "Audit arrêté par l'utilisateur.", status="refus", title="Arrêt demandé")
+            run.purge_document()
+            return run
         J.add("erreur", f"Arrêt sur erreur : {e}", status="erreur")
         run.stop_reason = "erreur_modele"
         run.security["error"] = str(e)
@@ -643,6 +685,9 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
 
     # Restauration pour le relecteur : la vérification a déjà eu lieu sur le texte pseudonymisé
     _restore_pii(run)
+
+    if _stop_if_cancelled():
+        return run
 
     p("Score et métriques")
     refresh(run)

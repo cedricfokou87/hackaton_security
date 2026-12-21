@@ -66,16 +66,33 @@ def heuristic(text: str) -> dict:
     if any(p in title for p in ("formulaire de collecte", "formulaire d'inscription", "bulletin d'adhesion")):
         scores["formulaire_collecte"] = max(scores["formulaire_collecte"], 0.92)
     best = max(scores, key=lambda k: (scores[k], k == "politique_confidentialite"))
-    return {"scores": {k: round(v, 2) for k, v in scores.items()}, "best": best if scores[best] >= 0.18 else "autre"}
+    rounded = {k: round(v, 2) for k, v in scores.items()}
+    chosen = best if scores[best] >= 0.18 else "autre"
+    return {"scores": rounded, "best": chosen, "confidence": calibrated_confidence(rounded, chosen)}
+
+
+def calibrated_confidence(scores: dict, best: str) -> float:
+    """Confiance calibrée : densité du signal et marge entre le 1er et le 2e type. Jamais 1,0 en automatique."""
+    if best == "autre" or not scores:
+        return 0.35
+    ordered = sorted((float(v) for v in scores.values()), reverse=True)
+    top = ordered[0]
+    second = ordered[1] if len(ordered) > 1 else 0.0
+    margin = max(0.0, top - second)
+    conf = 0.52 + 0.28 * min(top, 1.0) + 0.14 * min(margin / 0.35, 1.0)
+    return round(min(0.94, max(0.40, conf)), 2)
 
 
 def classify(text: str):
     """Retourne (résultat, usage)."""
     h = heuristic(text)
     out, usage = llm.call_tool(SYSTEM, f"<document>\n{text[:12000]}\n</document>", TOOL, max_tokens=500)
-    res = {"type": out["type"], "confidence": float(out["confidence"]), "rationale": out["rationale"],
+    model_conf = float(out.get("confidence") or 0)
+    # Le modèle peut annoncer 1,0 : on le ramène à une confiance calibrée, sans dépasser 0,94.
+    conf = min(0.94, max(h["confidence"], min(model_conf, 0.94)))
+    res = {"type": out["type"], "confidence": round(conf, 2), "rationale": out["rationale"],
            "heuristic": h, "method": "modele+heuristique"}
     if h["best"] != res["type"]:
-        res["confidence"] = round(min(res["confidence"], 0.6), 2)
+        res["confidence"] = round(min(res["confidence"], 0.60), 2)
         res["rationale"] += f" (L'heuristique par mots-clés suggérait : {h['best']}.)"
     return res, usage

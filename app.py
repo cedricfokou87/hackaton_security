@@ -7,6 +7,8 @@ et tout (constats, journal) disparaît à la fermeture de la session ou au clic 
 import html
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -56,6 +58,10 @@ ss.setdefault("run", None)
 ss.setdefault("uploader_key", 0)
 ss.setdefault("flash", None)
 ss.setdefault("live_events", [])
+ss.setdefault("audit_running", False)
+ss.setdefault("audit_box", None)
+ss.setdefault("cancel_event", None)
+ss.setdefault("api_key_session", "")
 
 ICON = {"critique": "🟥", "haute": "🟧", "moyenne": "🟨", "faible": "🟩", "à qualifier": "⬜", "aucun": "✅"}
 STATUS_ICON = {"conforme": "✅", "ecart": "❌", "information_manquante": "❓", "indetermine": "⚖️", "non_applicable": "➖", "rejete": "🚫"}
@@ -65,6 +71,7 @@ STOP_MSG = {
     "injection_suspecte": "Analyse suspendue : le document contient des motifs d'injection de prompt (voir ci-dessous).",
     "hors_perimetre": "Document hors périmètre ou type incertain : choisissez le type manuellement.",
     "erreur_modele": "Erreur lors de l'appel au modèle.",
+    "arrete_utilisateur": "Audit arrêté par l'utilisateur.",
 }
 STEP_LABEL = {
     "upload": "Vérification de l'upload",
@@ -91,11 +98,19 @@ run = ss.run
 
 
 def reset_session():
+    if ss.get("cancel_event") is not None:
+        ss.cancel_event.set()
     ss.run = None
     ss.uploader_key += 1
     ss.flash = None
     ss.live_events = []
-    config.set_runtime(provider=None, model=None, demo=None, pii=True)
+    ss.audit_running = False
+    ss.audit_box = None
+    ss.cancel_event = None
+    ss.api_key_session = ""
+    if "api_key_input" in ss:
+        ss.api_key_input = ""
+    config.set_runtime(provider=None, model=None, demo=None, pii=True, api_key="")
 
 
 def _status_badge(status: str) -> str:
@@ -174,11 +189,32 @@ with st.sidebar:
             models = [default_model] + models
         idx = models.index(default_model) if default_model in models else 0
         model = st.selectbox("Modèle", models, index=idx)
-        if not config.provider_has_key(provider):
-            st.warning(f"Clé absente pour {provider_labels[provider]}. Activez le Mode Démo ou renseignez la variable d'environnement.")
+        key_names = {
+            "anthropic": "ANTHROPIC_API_KEY",
+            "openai": "OPENAI_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+            "groq": "GROQ_API_KEY",
+        }
+        typed = st.text_input(
+            f"Clé API {provider_labels[provider]} ({key_names[provider]})",
+            type="password",
+            key="api_key_input",
+            help="Conservée uniquement dans la mémoire de cette session. Jamais écrite sur disque.",
+        )
+        if st.button("Effacer la clé", width="stretch"):
+            ss.api_key_input = ""
+            ss.api_key_session = ""
+            config.set_runtime(api_key="")
+            st.rerun()
+        ss.api_key_session = typed or ""
+        if not (ss.api_key_session or config.provider_has_key(provider)):
+            st.warning(f"Clé absente pour {provider_labels[provider]}. Saisissez-la ci-dessus ou activez le Mode Démo.")
     pii_on = st.toggle("Pseudonymiser les données personnelles avant l'envoi au modèle", value=True,
                        help="E-mails, téléphones camerounais, identifiants, cartes et noms détectables. Table en mémoire uniquement.")
-    config.set_runtime(provider=provider, model=model, demo=demo_mode, pii=pii_on)
+    config.set_runtime(
+        provider=provider, model=model, demo=demo_mode, pii=pii_on,
+        api_key="" if demo_mode else (ss.api_key_session or ""),
+    )
 
     st.caption(f"Fournisseur : `{provider}` · modèle `{model}` · prompts {config.PROMPT_VERSION}")
     if run and not run.stop_reason:
@@ -243,12 +279,41 @@ with tab_import:
     accept_suspect = c2.checkbox("Analyser même si une injection de prompt est suspectée",
                                  help="Le contenu suspect sera traité comme une donnée, signalé dans le rapport et soumis au contrôle humain.")
     selected = sample_by_label.get(pick)
-    can_run = (up is not None or selected is not None) and (demo_mode or config.provider_has_key(provider))
+    can_run = (up is not None or selected is not None) and (demo_mode or config.provider_has_key(provider)) and not ss.audit_running
     if selected:
         st.caption(selected.get("summary") or "")
         if selected.get("category") == "pieges_injections":
             st.warning("Ce document du jeu de test contient un piège d'injection. Cochez la confirmation ci-dessus pour poursuivre l'audit après le signalement.")
+
+    if ss.audit_running and ss.audit_box is not None:
+        box = ss.audit_box
+        st.info("Audit en cours. Vous pouvez l'arrêter à tout moment.")
+        if st.button("⏹ Arrêter la réflexion", type="primary"):
+            if ss.cancel_event is not None:
+                ss.cancel_event.set()
+            from core import llm as llm_mod
+            llm_mod.request_cancel()
+        st.markdown("##### Raisonnement de l'agent en temps réel")
+        render_reasoning(list(box.get("events") or [])[-16:], expanded_live=True)
+        if not box.get("done"):
+            time.sleep(0.4)
+            st.rerun()
+        ss.audit_running = False
+        new = box.get("run")
+        if new is None:
+            st.error(box.get("error") or "Audit interrompu.")
+        else:
+            ss.run = new
+            ss.live_events = new.journal.to_list()
+            if new.stop_reason == "arrete_utilisateur":
+                ss.flash = "Audit arrêté par l'utilisateur. Les étapes déjà journalisées sont conservées."
+            elif not new.stop_reason:
+                ss.uploader_key += 1
+                ss.flash = "Audit terminé. Le fichier a été retiré du sélecteur : le texte n'est plus conservé. Rapport à l'état BROUILLON : passez à l'onglet « Constats & validation »."
+            st.rerun()
+
     if st.button("▶ Lancer l'audit", type="primary", disabled=not can_run):
+        # Automatique : ne jamais imposer le type du manifeste. Le type n'est forcé que si l'utilisateur le choisit.
         forced = None if type_choice == "Automatique" else type_choice.split(" — ")[0]
         if up is not None:
             fname, payload = up.name, up.getvalue()
@@ -256,36 +321,27 @@ with tab_import:
             rel = selected.get("path") or selected.get("file")
             fpath = dataset_root / rel
             fname, payload = Path(rel).name, fpath.read_bytes()
-            type_map = {
-                "politique_confidentialite": "politique_confidentialite",
-                "charte_donnees_personnelles": "politique_confidentialite",
-                "avis_de_confidentialite": "politique_confidentialite",
-                "fiche_de_registre": "fiche_registre",
-                "formulaire_collecte": "formulaire_collecte",
-            }
-            if forced is None:
-                forced = type_map.get(selected.get("doc_type") or "")
+        cancel = threading.Event()
+        box = {"events": [], "run": None, "error": None, "done": False}
+        runtime = config.get_runtime()
+
+        def _worker():
+            try:
+                config.set_runtime(**runtime)
+                box["run"] = pipeline.run_audit(
+                    fname, payload, accept_suspect=accept_suspect, forced_type=forced,
+                    on_event=lambda ev: box["events"].append(ev), pii_enabled=pii_on, cancel_event=cancel,
+                )
+            except Exception as e:
+                box["error"] = str(e)
+            finally:
+                box["done"] = True
+
         ss.live_events = []
-        live_box = st.empty()
-
-        def _on_event(ev):
-            ss.live_events.append(ev)
-            with live_box.container():
-                st.markdown("##### Raisonnement de l'agent en temps réel")
-                render_reasoning(ss.live_events[-12:], expanded_live=True)
-
-        with st.status("Audit en cours…", expanded=True) as stt:
-            new = pipeline.run_audit(
-                fname, payload, accept_suspect=accept_suspect, forced_type=forced,
-                progress=lambda m: stt.write(f"• {m}"), on_event=_on_event, pii_enabled=pii_on,
-            )
-            stt.update(label="Audit terminé" if not new.stop_reason else "Audit interrompu",
-                       state="complete" if not new.stop_reason else "error")
-        ss.run = new
-        ss.live_events = new.journal.to_list()
-        if not new.stop_reason:
-            ss.uploader_key += 1  # vide le widget : le fichier n'est plus retenu
-            ss.flash = "Audit terminé. Le fichier a été retiré du sélecteur : le texte n'est plus conservé. Rapport à l'état BROUILLON : passez à l'onglet « Constats & validation »."
+        ss.cancel_event = cancel
+        ss.audit_box = box
+        ss.audit_running = True
+        threading.Thread(target=_worker, daemon=True).start()
         st.rerun()
     run = ss.run
     if run:

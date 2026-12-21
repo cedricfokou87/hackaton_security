@@ -30,8 +30,8 @@ PROVIDERS = {
     "gemini": {
         "label": "Google Gemini",
         "env_key": "GEMINI_API_KEY",
-        "default_model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
-        "models": ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
+        "default_model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "models": ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
     },
     "groq": {
         "label": "Groq (compatible OpenAI)",
@@ -47,7 +47,19 @@ MODEL = os.getenv("MODEL", PROVIDERS["anthropic"]["default_model"])
 # Réessais sur erreurs transitoires d'API
 LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 LLM_RETRY_BASE_S = float(os.getenv("LLM_RETRY_BASE_S", "1.0"))
-LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "180.0"))
+def _read_timeout():
+    """None = pas de plafond de lecture, sauf si LLM_TIMEOUT_S est défini et strictement positif."""
+    raw = os.getenv("LLM_TIMEOUT_S")
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    return None if val <= 0 else val
+
+
+LLM_TIMEOUT_S = _read_timeout()
 # 0 = pas de réflexion longue, pour garder les appels d'outil JSON rapides
 GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET", "0"))
 
@@ -81,6 +93,7 @@ _RUNTIME = {
     "model": None,
     "demo": None,           # True / False / None (auto)
     "pii": True,            # pseudonymisation avant envoi au modèle
+    "api_key": "",          # clé saisie dans l'interface, mémoire de session uniquement
 }
 
 
@@ -99,14 +112,23 @@ def env_flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in {"1", "true", "oui", "yes", "on"}
 
 
+def api_key_for(provider: str) -> str:
+    """Clé de session si elle vise ce fournisseur, sinon variable d'environnement. Jamais journalisée."""
+    runtime_key = (_RUNTIME.get("api_key") or "").strip()
+    runtime_provider = _RUNTIME.get("provider")
+    if runtime_key and (runtime_provider in (None, provider)):
+        return runtime_key
+    if provider == "gemini":
+        return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    env_key = (PROVIDERS.get(provider) or {}).get("env_key")
+    return (os.getenv(env_key) or "").strip() if env_key else ""
+
+
 def provider_has_key(provider: str) -> bool:
     meta = PROVIDERS.get(provider) or {}
-    env_key = meta.get("env_key")
-    if not env_key:
+    if not meta.get("env_key"):
         return True
-    if provider == "gemini":
-        return bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
-    return bool(os.getenv(env_key))
+    return bool(api_key_for(provider))
 
 
 def detect_provider() -> str:

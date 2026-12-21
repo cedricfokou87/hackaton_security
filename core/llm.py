@@ -3,43 +3,89 @@
 Une seule fonction publique : call_tool() force une sortie JSON via un outil.
 Les tests peuvent remplacer call_tool par un faux LLM.
 Les erreurs transitoires sont réessayées avec un backoff exponentiel.
+Un événement d'annulation permet d'interrompre un appel HTTP en cours.
 """
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any
 
 from . import config
 
 _clients: dict[str, Any] = {}
+_http_lock = threading.Lock()
+_active_http = None
 
 
 class LLMError(RuntimeError):
     """Erreur d'appel au modèle, déjà formulée en français."""
 
 
+class AuditCancelled(LLMError):
+    """L'utilisateur a demandé l'arrêt de l'audit."""
+
+
 def reset_clients():
     _clients.clear()
+
+
+def request_cancel():
+    """Ferme le client HTTP actif pour interrompre un appel Gemini en cours."""
+    with _http_lock:
+        client = _active_http
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _check_cancel(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        request_cancel()
+        raise AuditCancelled("Audit arrêté par l'utilisateur")
+
+
+def _client_timeout():
+    """None = pas de plafond, pour Anthropic / OpenAI / Groq."""
+    return config.LLM_TIMEOUT_S
+
+
+def _httpx_timeout():
+    import httpx
+    read = config.LLM_TIMEOUT_S
+    return httpx.Timeout(connect=15.0, read=read, write=30.0, pool=15.0)
 
 
 def _is_transient(exc: Exception) -> bool:
     msg = str(exc).lower()
     codes = ("429", "500", "502", "503", "504", "timeout", "timed out", "temporarily",
-             "overloaded", "rate limit", "connection", "unavailable")
+             "overloaded", "rate limit", "connection", "unavailable", "high demand")
     return any(c in msg for c in codes)
 
 
-def _with_retry(fn, *, journal=None, label: str = "appel_modele"):
+def _is_unavailable(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(c in msg for c in ("503", "429", "unavailable", "overloaded", "high demand", "resource_exhausted"))
+
+
+def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=None):
     """Réessaie les erreurs transitoires avec un backoff exponentiel."""
     attempts = max(1, config.LLM_MAX_RETRIES)
     last = None
     for i in range(attempts):
+        _check_cancel(cancel_event)
         t0 = time.time()
         try:
             return fn()
+        except AuditCancelled:
+            raise
         except Exception as e:
             last = e
+            if cancel_event is not None and cancel_event.is_set():
+                raise AuditCancelled("Audit arrêté par l'utilisateur") from e
             transient = _is_transient(e)
             if journal is not None:
                 journal.add(
@@ -54,15 +100,21 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele"):
                 )
             if not transient or i + 1 >= attempts:
                 break
-            time.sleep(config.LLM_RETRY_BASE_S * (2 ** i))
+            # Pause interruptible
+            deadline = time.time() + config.LLM_RETRY_BASE_S * (2 ** i)
+            while time.time() < deadline:
+                _check_cancel(cancel_event)
+                time.sleep(0.1)
     raise LLMError(f"Échec de l'appel au modèle après {attempts} tentative(s) : {last}") from last
 
 
 def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: str):
-    if "anthropic" not in _clients:
+    key = config.api_key_for("anthropic")
+    cache_key = f"anthropic:{key[:6]}:{config.LLM_TIMEOUT_S}"
+    if cache_key not in _clients:
         from anthropic import Anthropic
-        _clients["anthropic"] = Anthropic(timeout=config.LLM_TIMEOUT_S)
-    resp = _clients["anthropic"].messages.create(
+        _clients[cache_key] = Anthropic(api_key=key or None, timeout=_client_timeout())
+    resp = _clients[cache_key].messages.create(
         model=model,
         max_tokens=max_tokens,
         system=system,
@@ -78,19 +130,21 @@ def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: 
 
 
 def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int, model: str, *, groq: bool = False):
-    key_name = "groq" if groq else "openai"
-    if key_name not in _clients:
+    import os
+    provider = "groq" if groq else "openai"
+    key = config.api_key_for(provider)
+    cache_key = f"{provider}:{key[:6]}:{config.LLM_TIMEOUT_S}"
+    if cache_key not in _clients:
         from openai import OpenAI
-        import os
         if groq:
-            _clients[key_name] = OpenAI(
-                api_key=os.getenv("GROQ_API_KEY"),
+            _clients[cache_key] = OpenAI(
+                api_key=key or os.getenv("GROQ_API_KEY"),
                 base_url="https://api.groq.com/openai/v1",
-                timeout=config.LLM_TIMEOUT_S,
+                timeout=_client_timeout(),
             )
         else:
-            _clients[key_name] = OpenAI(timeout=config.LLM_TIMEOUT_S)
-    client = _clients[key_name]
+            _clients[cache_key] = OpenAI(api_key=key or None, timeout=_client_timeout())
+    client = _clients[cache_key]
     fn = {
         "type": "function",
         "function": {
@@ -116,7 +170,6 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
         raw = choice.tool_calls[0].function.arguments
         data = json.loads(raw) if isinstance(raw, str) else raw
         return data, usage
-    # Repli : certains modèles renvoient le JSON dans le contenu
     if choice.content:
         try:
             return json.loads(choice.content), usage
@@ -125,11 +178,49 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
     raise LLMError("Le modèle n'a pas renvoyé de sortie structurée.")
 
 
-def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str):
-    import os
+def _gemini_post(url: str, api_key: str, payload: dict, cancel_event=None):
+    """POST annulable : la fermeture du client interrompt la lecture en cours."""
     import httpx
 
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    global _active_http
+    _check_cancel(cancel_event)
+    client = httpx.Client(timeout=_httpx_timeout())
+    with _http_lock:
+        _active_http = client
+    stop = threading.Event()
+
+    def _watch():
+        while not stop.wait(0.15):
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                return
+
+    watcher = None
+    if cancel_event is not None:
+        watcher = threading.Thread(target=_watch, daemon=True)
+        watcher.start()
+    try:
+        return client.post(url, params={"key": api_key}, json=payload)
+    except Exception as e:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AuditCancelled("Audit arrêté par l'utilisateur") from e
+        raise
+    finally:
+        stop.set()
+        with _http_lock:
+            if _active_http is client:
+                _active_http = None
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str, cancel_event=None):
+    api_key = config.api_key_for("gemini")
     if not api_key:
         raise LLMError("GEMINI_API_KEY (ou GOOGLE_API_KEY) absente.")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -148,12 +239,10 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
     use_thinking = config.GEMINI_THINKING_BUDGET >= 0
     if use_thinking:
         payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": config.GEMINI_THINKING_BUDGET}
-    timeout = httpx.Timeout(connect=15.0, read=config.LLM_TIMEOUT_S, write=30.0, pool=15.0)
-    r = httpx.post(url, params={"key": api_key}, json=payload, timeout=timeout)
-    # Certains modèles refusent thinkingConfig : un seul nouvel essai sans ce champ
+    r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
     if r.status_code == 400 and use_thinking and ("thinkingConfig" in r.text or "thinkingBudget" in r.text):
         payload["generationConfig"].pop("thinkingConfig", None)
-        r = httpx.post(url, params={"key": api_key}, json=payload, timeout=timeout)
+        r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
     if r.status_code >= 400:
         raise LLMError(f"Gemini HTTP {r.status_code} : {r.text[:300]}")
     data = r.json()
@@ -178,8 +267,17 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
     raise LLMError("Gemini n'a pas renvoyé de sortie structurée.")
 
 
-def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journal=None):
+def gemini_fallback_chain(model: str) -> list[str]:
+    models = list(config.PROVIDERS["gemini"]["models"])
+    if model in models:
+        start = models.index(model)
+        return models[start:] + [m for m in models[:start] if m != model]
+    return [model] + [m for m in models if m != model]
+
+
+def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journal=None, cancel_event=None):
     """Retourne (sortie_structurée, usage{input_tokens, output_tokens})."""
+    _check_cancel(cancel_event)
     provider = config.detect_provider()
     model = config.current_model(provider)
 
@@ -201,22 +299,53 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
     if not config.provider_has_key(provider) and provider != "demo":
         raise LLMError(
             f"Clé API absente pour {config.PROVIDERS[provider]['label']}. "
-            "Renseignez la variable d'environnement ou activez le Mode Démo."
+            "Saisissez la clé dans la barre latérale, renseignez la variable d'environnement, ou activez le Mode Démo."
         )
 
-    def _invoke():
-        if provider == "anthropic":
-            return _anthropic_call(system, user, tool, max_tokens, model)
-        if provider == "openai":
-            return _openai_compatible_call(system, user, tool, max_tokens, model, groq=False)
-        if provider == "groq":
-            return _openai_compatible_call(system, user, tool, max_tokens, model, groq=True)
-        if provider == "gemini":
-            return _gemini_call(system, user, tool, max_tokens, model)
-        raise LLMError(f"Fournisseur inconnu : {provider}")
-
     t0 = time.time()
-    out, usage = _with_retry(_invoke, journal=journal, label=f"{provider}/{tool['name']}")
+    if provider == "gemini":
+        chain = gemini_fallback_chain(model)
+        out = usage = None
+        last = None
+        for i, candidate in enumerate(chain):
+            try:
+                out, usage = _with_retry(
+                    lambda candidate=candidate: _gemini_call(system, user, tool, max_tokens, candidate, cancel_event=cancel_event),
+                    journal=journal, label=f"gemini/{candidate}/{tool['name']}", cancel_event=cancel_event,
+                )
+                model = candidate
+                break
+            except AuditCancelled:
+                raise
+            except Exception as e:
+                last = e
+                if i + 1 < len(chain) and _is_unavailable(e):
+                    nxt = chain[i + 1]
+                    if journal is not None:
+                        journal.add(
+                            "repli",
+                            f"{candidate} indisponible (503) → bascule automatique sur {nxt}",
+                            status="alerte",
+                            kind="retry",
+                            title="Bascule de modèle Gemini",
+                            resources={"modele_indisponible": candidate, "modele_suivant": nxt},
+                        )
+                    continue
+                raise
+        if out is None:
+            raise LLMError(f"Échec de l'appel Gemini après bascule de modèles : {last}")
+    else:
+        def _invoke():
+            if provider == "anthropic":
+                return _anthropic_call(system, user, tool, max_tokens, model)
+            if provider == "openai":
+                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=False)
+            if provider == "groq":
+                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=True)
+            raise LLMError(f"Fournisseur inconnu : {provider}")
+
+        out, usage = _with_retry(_invoke, journal=journal, label=f"{provider}/{tool['name']}", cancel_event=cancel_event)
+
     if journal is not None:
         journal.add(
             "outil",
