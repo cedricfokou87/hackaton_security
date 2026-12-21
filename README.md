@@ -15,9 +15,11 @@ Sans clé API, laissez le **Mode Démo** activé : le pipeline réel s'exécute 
 Avec une clé, désactivez le Mode Démo et choisissez le fournisseur dans la barre latérale :
 
 ```bash
-export ANTHROPIC_API_KEY=...     # ou OPENAI_API_KEY / GEMINI_API_KEY / GROQ_API_KEY
+export ANTHROPIC_API_KEY=...     # ou OPENAI_API_KEY / GEMINI_API_KEY / GROQ_API_KEY / XAI_API_KEY / OPENROUTER_API_KEY
 # optionnel :
-export LLM_PROVIDER=anthropic   # anthropic | openai | gemini | groq | demo
+export LLM_PROVIDER=anthropic   # anthropic | openai | gemini | groq | xai | openrouter | custom | demo
+export CUSTOM_BASE_URL=http://localhost:11434/v1   # DeepSeek, Mistral, Ollama, LM Studio…
+export CUSTOM_MODEL=llama3.1
 export MODEL=claude-sonnet-4-5
 export DEMO_MODE=1              # force le Mode Démo
 export PII_MASKING=1            # 0 pour désactiver la pseudonymisation par défaut

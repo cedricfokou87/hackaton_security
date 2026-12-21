@@ -121,7 +121,11 @@ def reset_session():
     for key_name in list(ss.keys()):
         if str(key_name).startswith("api_key_input"):
             ss[key_name] = ""
-    config.set_runtime(provider=None, model=None, demo=None, pii=True, api_key="")
+    if "custom_base_url" in ss:
+        ss.custom_base_url = ""
+    if "custom_model_name" in ss:
+        ss.custom_model_name = ""
+    config.set_runtime(provider=None, model=None, demo=None, pii=True, api_key="", base_url="")
 
 
 def _status_badge(status: str) -> str:
@@ -180,35 +184,66 @@ with st.sidebar:
 
     st.markdown("#### Moteur d'analyse")
     demo_default = config.detect_provider() == "demo" or not any(
-        config.provider_has_key(p) for p in ("anthropic", "openai", "gemini", "groq")
+        config.provider_has_key(p) for p in ("anthropic", "openai", "gemini", "groq", "xai", "openrouter")
     )
-    demo_mode = st.toggle("Mode Démo (sans clé API)", value=demo_default,
+    demo_mode = st.toggle("Mode Démo (sans clé API)", value=demo_default, key="demo_mode_toggle",
                           help="Exécute le vrai pipeline (contrôles, PII, citations, auto-correction) sans appeler d'API.")
-    provider_ids = ["anthropic", "openai", "gemini", "groq"]
+    provider_ids = ["anthropic", "openai", "gemini", "groq", "xai", "openrouter", "custom"]
     provider_labels = {k: config.PROVIDERS[k]["label"] for k in provider_ids}
+    base_url = ""
     if demo_mode:
         provider = "demo"
         model = "moteur-demo"
         st.success("Mode Démo actif : aucune donnée n'est envoyée à un fournisseur externe.")
     else:
-        provider = st.selectbox("Fournisseur", provider_ids, format_func=lambda k: provider_labels[k] + (
+        provider = st.selectbox("Fournisseur", provider_ids, key="provider_select", format_func=lambda k: provider_labels[k] + (
             "" if config.provider_has_key(k) else " — clé absente"))
-        models = list(config.PROVIDERS[provider]["models"])
-        default_model = config.current_model(provider)
-        # Si MODEL / OPENAI_MODEL / GEMINI_MODEL / GROQ_MODEL désigne un modèle hors liste, on l'ajoute et on le sélectionne.
-        if default_model and default_model not in models:
-            models = [default_model] + models
-        idx = models.index(default_model) if default_model in models else 0
-        model = st.selectbox("Modèle", models, index=idx)
         key_names = {
             "anthropic": "ANTHROPIC_API_KEY",
             "openai": "OPENAI_API_KEY",
             "gemini": "GEMINI_API_KEY",
             "groq": "GROQ_API_KEY",
+            "xai": "XAI_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY",
+            "custom": "CUSTOM_API_KEY",
         }
+        if provider == "custom":
+            base_url = st.text_input(
+                "URL de base (OpenAI-compatible)",
+                value=config.base_url_for("custom") or "http://localhost:11434/v1",
+                key="custom_base_url",
+                help="DeepSeek : https://api.deepseek.com/v1 · Mistral : https://api.mistral.ai/v1 · Ollama : http://localhost:11434/v1 · LM Studio : http://localhost:1234/v1",
+            )
+            model = st.text_input(
+                "Nom du modèle",
+                value=config.PROVIDERS["custom"]["default_model"] or "llama3.1",
+                key="custom_model_name",
+                help="Exemples : llama3.1, deepseek-chat, mistral-small-latest.",
+            )
+        else:
+            models = list(config.PROVIDERS[provider]["models"])
+            env_model = config.PROVIDERS[provider]["default_model"]
+            if env_model and env_model not in models:
+                models = [env_model] + models
+            idx = models.index(env_model) if env_model in models else 0
+            model = st.selectbox("Modèle", models, index=idx, key=f"model_select_{provider}") if models else env_model
+            if provider in {"xai", "openrouter"}:
+                custom_model = st.text_input(
+                    "Identifiant de modèle personnalisé (optionnel)",
+                    key=f"custom_model_{provider}",
+                    help="Laissez vide pour utiliser le modèle choisi ci-dessus.",
+                )
+                if (custom_model or "").strip():
+                    model = custom_model.strip()
+            base_url = config.base_url_for(provider) or ""
         key_widget = f"api_key_input_{provider}"
+        key_label = (
+            "Clé API (optionnelle pour Ollama local)"
+            if provider == "custom"
+            else f"Clé API {provider_labels[provider]} ({key_names[provider]})"
+        )
         typed = st.text_input(
-            f"Clé API {provider_labels[provider]} ({key_names[provider]})",
+            key_label,
             type="password",
             key=key_widget,
             help="Conservée uniquement dans la mémoire de cette session. Jamais écrite sur disque.",
@@ -221,13 +256,16 @@ with st.sidebar:
             st.rerun()
         ss.api_keys[provider] = typed or ""
         ss.api_key_session = ss.api_keys.get(provider) or ""
-        if not (ss.api_key_session or config.provider_has_key(provider)):
+        if provider != "custom" and not (ss.api_key_session or config.provider_has_key(provider)):
             st.warning(f"Clé absente pour {provider_labels[provider]}. Saisissez-la ci-dessus ou activez le Mode Démo.")
-    pii_on = st.toggle("Pseudonymiser les données personnelles avant l'envoi au modèle", value=True,
+        if provider == "custom" and not (base_url or "").strip():
+            st.warning("Indiquez l'URL de base du serveur compatible OpenAI.")
+    pii_on = st.toggle("Pseudonymiser les données personnelles avant l'envoi au modèle", value=True, key="pii_toggle",
                        help="E-mails, téléphones camerounais, identifiants, cartes et noms détectables. Table en mémoire uniquement.")
     config.set_runtime(
         provider=provider, model=model, demo=demo_mode, pii=pii_on,
         api_key="" if demo_mode else (ss.api_key_session or ""),
+        base_url="" if demo_mode or provider != "custom" else (base_url or ""),
     )
 
     st.caption(f"Fournisseur : `{provider}` · modèle `{model}` · prompts {config.PROMPT_VERSION}")

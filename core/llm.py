@@ -47,9 +47,9 @@ def reset_clients():
     _clients.clear()
 
 
-def _cache_key(provider: str, api_key: str) -> str:
+def _cache_key(provider: str, api_key: str, base_url: str | None = None) -> str:
     digest = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
-    return f"{provider}:{digest}:{config.LLM_TIMEOUT_S}"
+    return f"{provider}:{digest}:{base_url or ''}:{config.LLM_TIMEOUT_S}"
 
 
 def friendly_error(provider: str, status: int | None, body: str) -> str:
@@ -344,22 +344,29 @@ def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: 
     raise LLMError("Le modèle Anthropic n'a pas renvoyé de sortie structurée.")
 
 
-def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int, model: str, *, groq: bool = False, cancel_event=None):
+def _tool_choice_rejected(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    if status not in (400, 422) and "400" not in msg and "422" not in msg:
+        return False
+    return any(tok in msg for tok in ("tool_choice", "tools", "tool", "function", "unsupported", "invalid"))
+
+
+def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int, model: str, *, provider: str = "openai", groq: bool = False, cancel_event=None):
     _check_cancel(cancel_event)
-    import os
-    provider = "groq" if groq else "openai"
+    if groq:
+        provider = "groq"
     key = config.api_key_for(provider)
-    cache_key = _cache_key(provider, key)
+    if provider == "custom" and not key:
+        key = "local"
+    base_url = config.base_url_for(provider)
+    cache_key = _cache_key(provider, key, base_url)
     if cache_key not in _clients:
         from openai import OpenAI
-        if groq:
-            _clients[cache_key] = OpenAI(
-                api_key=key or os.getenv("GROQ_API_KEY"),
-                base_url="https://api.groq.com/openai/v1",
-                timeout=_client_timeout(),
-            )
-        else:
-            _clients[cache_key] = OpenAI(api_key=key or None, timeout=_client_timeout())
+        kwargs = {"api_key": key or None, "timeout": _client_timeout()}
+        if base_url:
+            kwargs["base_url"] = base_url
+        _clients[cache_key] = OpenAI(**kwargs)
     client = _clients[cache_key]
     fn = {
         "type": "function",
@@ -369,13 +376,30 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
             "parameters": tool["input_schema"],
         },
     }
-    resp = client.chat.completions.create(
-        model=model,
-        max_tokens=max_tokens,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        tools=[fn],
-        tool_choice={"type": "function", "function": {"name": tool["name"]}},
-    )
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            max_tokens=max_tokens,
+            messages=messages,
+            tools=[fn],
+            tool_choice={"type": "function", "function": {"name": tool["name"]}},
+        )
+    except Exception as e:
+        if not _tool_choice_rejected(e):
+            raise
+        schema_txt = json.dumps(tool.get("input_schema") or {}, ensure_ascii=False)
+        fallback_user = (
+            user
+            + "\n\nRéponds uniquement par un objet JSON strictement conforme à ce schéma, sans texte autour : "
+            + schema_txt
+        )
+        resp = client.chat.completions.create(
+            model=model,
+            max_tokens=max_tokens,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": fallback_user}],
+            response_format={"type": "json_object"},
+        )
     _check_cancel(cancel_event)
     usage_raw = resp.usage
     usage = {
@@ -613,10 +637,8 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
         def _invoke():
             if provider == "anthropic":
                 return _anthropic_call(system, user, tool, max_tokens, model, cancel_event=cancel_event)
-            if provider == "openai":
-                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=False, cancel_event=cancel_event)
-            if provider == "groq":
-                return _openai_compatible_call(system, user, tool, max_tokens, model, groq=True, cancel_event=cancel_event)
+            if provider in {"openai", "groq", "xai", "openrouter", "custom"}:
+                return _openai_compatible_call(system, user, tool, max_tokens, model, provider=provider, cancel_event=cancel_event)
             raise LLMError(f"Fournisseur inconnu : {provider}")
 
         out, usage = _with_retry(_invoke, journal=journal, label=f"{provider}/{tool['name']}", cancel_event=cancel_event)

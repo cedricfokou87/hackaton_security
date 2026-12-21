@@ -37,8 +37,30 @@ PROVIDERS = {
     "groq": {
         "label": "Groq (compatible OpenAI)",
         "env_key": "GROQ_API_KEY",
+        "base_url": "https://api.groq.com/openai/v1",
         "default_model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
         "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+    },
+    "xai": {
+        "label": "xAI (Grok)",
+        "env_key": "XAI_API_KEY",
+        "base_url": "https://api.x.ai/v1",
+        "default_model": os.getenv("XAI_MODEL", "grok-3-mini"),
+        "models": ["grok-3-mini", "grok-3", "grok-4"],
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "env_key": "OPENROUTER_API_KEY",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_model": os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini"),
+        "models": ["openai/gpt-4o-mini", "anthropic/claude-sonnet-4-5", "google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct"],
+    },
+    "custom": {
+        "label": "Compatible OpenAI personnalisé (DeepSeek, Ollama…)",
+        "env_key": "CUSTOM_API_KEY",
+        "base_url": os.getenv("CUSTOM_BASE_URL", "http://localhost:11434/v1"),
+        "default_model": os.getenv("CUSTOM_MODEL", "llama3.1"),
+        "models": [],
     },
 }
 
@@ -99,6 +121,7 @@ _RUNTIME = {
     "demo": None,           # True / False / None (auto)
     "pii": True,            # pseudonymisation avant envoi au modèle
     "api_key": "",          # clé saisie dans l'interface, mémoire de session uniquement
+    "base_url": "",         # URL du fournisseur compatible OpenAI personnalisé
 }
 _THREAD_RUNTIME = threading.local()
 
@@ -151,10 +174,24 @@ def api_key_for(provider: str) -> str:
     return (os.getenv(env_key) or "").strip() if env_key else ""
 
 
+def base_url_for(provider: str) -> str | None:
+    """URL de base : runtime pour le fournisseur personnalisé, sinon celle déclarée."""
+    store = _runtime_store()
+    if provider == "custom":
+        runtime_url = (store.get("base_url") or "").strip()
+        if runtime_url and store.get("provider") in (None, "custom"):
+            return runtime_url
+        return (os.getenv("CUSTOM_BASE_URL") or PROVIDERS["custom"].get("base_url") or "").strip() or None
+    url = (PROVIDERS.get(provider) or {}).get("base_url")
+    return url or None
+
+
 def provider_has_key(provider: str) -> bool:
     meta = PROVIDERS.get(provider) or {}
     if not meta.get("env_key"):
         return True
+    if provider == "custom":
+        return bool(base_url_for("custom"))
     return bool(api_key_for(provider))
 
 
@@ -169,11 +206,11 @@ def detect_provider() -> str:
             return chosen
         return "demo"
     if store.get("demo") is False:
-        for name in ("anthropic", "openai", "gemini", "groq"):
+        for name in ("anthropic", "openai", "gemini", "groq", "xai", "openrouter"):
             if provider_has_key(name):
                 return name
         return "anthropic"
-    for name in ("anthropic", "openai", "gemini", "groq"):
+    for name in ("anthropic", "openai", "gemini", "groq", "xai", "openrouter"):
         if provider_has_key(name):
             return name
     return "demo"
