@@ -383,7 +383,7 @@ with tab_import:
         def _worker():
             # Le thread ne touche jamais st.session_state : uniquement le dict partagé `box`.
             try:
-                config.set_runtime(**runtime)
+                config.bind_thread_runtime(runtime)
                 def _on_event(ev):
                     with events_lock:
                         box["events"].append(ev)
@@ -394,6 +394,7 @@ with tab_import:
             except Exception as e:
                 box["error"] = str(e)
             finally:
+                config.unbind_thread_runtime()
                 box["done"] = True
 
         ss.live_events = []

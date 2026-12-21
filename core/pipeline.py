@@ -745,6 +745,19 @@ def _restore_pii(run: AuditRun):
 # =========================================================================== orchestration
 def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
               progress=None, on_event=None, pii_enabled: bool | None = None, cancel_event=None) -> AuditRun:
+    owned = config.bind_thread_runtime()
+    try:
+        return _run_audit_bound(
+            filename, data, accept_suspect=accept_suspect, forced_type=forced_type,
+            progress=progress, on_event=on_event, pii_enabled=pii_enabled, cancel_event=cancel_event,
+        )
+    finally:
+        if owned:
+            config.unbind_thread_runtime()
+
+
+def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
+                     progress=None, on_event=None, pii_enabled: bool | None = None, cancel_event=None) -> AuditRun:
     p = progress or (lambda *_: None)
     run = AuditRun(filename)
     run.cancel_event = cancel_event

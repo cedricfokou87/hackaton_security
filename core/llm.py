@@ -19,17 +19,20 @@ from . import config
 _clients: dict[str, Any] = {}
 _http_lock = threading.Lock()
 _active_http = None
-_remembered_gemini_model: str | None = None
+_remembered_gemini = threading.local()
 
 
 def begin_audit():
-    """Oublie le modèle Gemini de l'audit précédent."""
-    global _remembered_gemini_model
-    _remembered_gemini_model = None
+    """Oublie le modèle Gemini de l'audit précédent, pour ce thread seulement."""
+    _remembered_gemini.model = None
 
 
 def remembered_gemini_model() -> str | None:
-    return _remembered_gemini_model
+    return getattr(_remembered_gemini, "model", None)
+
+
+def _remember_gemini_model(model: str | None):
+    _remembered_gemini.model = model
 
 
 class LLMError(RuntimeError):
@@ -70,12 +73,20 @@ def friendly_error(provider: str, status: int | None, body: str) -> str:
         403: "Accès refusé par le fournisseur. Vérifiez les droits de la clé.",
         404: "Modèle introuvable ou retiré. Choisissez un autre modèle dans la liste.",
         429: "Quota ou limite de débit atteint. Réessayez dans un instant.",
+        500: "Le fournisseur a rencontré une erreur interne. Réessayez dans un instant.",
+        502: "Le fournisseur est injoignable (passerelle). Réessayez dans un instant.",
         503: "Le fournisseur est temporairement indisponible (forte demande).",
+        504: "Le fournisseur n'a pas répondu à temps. Réessayez dans un instant.",
     }
-    base = labels.get(status or 0, f"Erreur du fournisseur {provider}.")
+    if not status:
+        base = "Connexion au fournisseur impossible. Vérifiez le réseau puis relancez l'audit."
+    else:
+        base = labels.get(status, f"Erreur du fournisseur {provider}.")
     prefix = f"HTTP {status} — " if status else ""
     if detail:
         return f"{prefix}{base} Détail : {detail[:400]}"
+    if not status and body:
+        return f"{base} Détail : {str(body)[:400]}"
     return prefix + base
 
 
@@ -524,10 +535,10 @@ def gemini_fallback_chain(model: str) -> list[str]:
 
 def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journal=None, cancel_event=None):
     """Retourne (sortie_structurée, usage{input_tokens, output_tokens})."""
-    global _remembered_gemini_model
     _check_cancel(cancel_event)
     provider = config.detect_provider()
-    model = _remembered_gemini_model if provider == "gemini" and _remembered_gemini_model else config.current_model(provider)
+    remembered = remembered_gemini_model()
+    model = remembered if provider == "gemini" and remembered else config.current_model(provider)
 
     def _journal_in_flight():
         if journal is None:
@@ -576,7 +587,7 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                     attempts=config.GEMINI_MAX_RETRIES,
                 )
                 model = candidate
-                _remembered_gemini_model = candidate
+                _remember_gemini_model(candidate)
                 break
             except AuditCancelled:
                 raise

@@ -1,5 +1,6 @@
 """Configuration : chemins, fournisseurs de modèles, limites d'upload, options de session."""
 import os
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -99,17 +100,38 @@ _RUNTIME = {
     "pii": True,            # pseudonymisation avant envoi au modèle
     "api_key": "",          # clé saisie dans l'interface, mémoire de session uniquement
 }
+_THREAD_RUNTIME = threading.local()
+
+
+def _runtime_store() -> dict:
+    local = getattr(_THREAD_RUNTIME, "runtime", None)
+    return local if local is not None else _RUNTIME
+
+
+def bind_thread_runtime(snapshot: dict | None = None) -> bool:
+    """Isole le runtime de ce thread. Retourne True si ce thread vient d'être lié."""
+    if getattr(_THREAD_RUNTIME, "runtime", None) is not None and snapshot is None:
+        return False
+    base = dict(snapshot) if snapshot is not None else dict(_runtime_store())
+    _THREAD_RUNTIME.runtime = {k: base.get(k, _RUNTIME[k]) for k in _RUNTIME}
+    return True
+
+
+def unbind_thread_runtime():
+    if hasattr(_THREAD_RUNTIME, "runtime"):
+        del _THREAD_RUNTIME.runtime
 
 
 def set_runtime(**kwargs):
     """Met à jour les options de session (fournisseur, modèle, démo, PII)."""
+    store = _runtime_store()
     for k, v in kwargs.items():
         if k in _RUNTIME:
-            _RUNTIME[k] = v
+            store[k] = v
 
 
 def get_runtime() -> dict:
-    return dict(_RUNTIME)
+    return dict(_runtime_store())
 
 
 def env_flag(name: str) -> bool:
@@ -118,8 +140,9 @@ def env_flag(name: str) -> bool:
 
 def api_key_for(provider: str) -> str:
     """Clé de session si elle vise ce fournisseur, sinon variable d'environnement. Jamais journalisée."""
-    runtime_key = (_RUNTIME.get("api_key") or "").strip()
-    runtime_provider = _RUNTIME.get("provider")
+    store = _runtime_store()
+    runtime_key = (store.get("api_key") or "").strip()
+    runtime_provider = store.get("provider")
     if runtime_key and (runtime_provider in (None, provider)):
         return runtime_key
     if provider == "gemini":
@@ -137,14 +160,15 @@ def provider_has_key(provider: str) -> bool:
 
 def detect_provider() -> str:
     """Choisit un fournisseur : option de session, puis variable LLM_PROVIDER, puis première clé disponible, sinon démo."""
-    if _RUNTIME.get("demo") is True or env_flag("DEMO_MODE"):
+    store = _runtime_store()
+    if store.get("demo") is True or env_flag("DEMO_MODE"):
         return "demo"
-    chosen = (_RUNTIME.get("provider") or os.getenv("LLM_PROVIDER") or "").strip().lower()
+    chosen = (store.get("provider") or os.getenv("LLM_PROVIDER") or "").strip().lower()
     if chosen in PROVIDERS:
-        if chosen == "demo" or provider_has_key(chosen) or _RUNTIME.get("demo") is False:
+        if chosen == "demo" or provider_has_key(chosen) or store.get("demo") is False:
             return chosen
         return "demo"
-    if _RUNTIME.get("demo") is False:
+    if store.get("demo") is False:
         for name in ("anthropic", "openai", "gemini", "groq"):
             if provider_has_key(name):
                 return name
@@ -157,8 +181,9 @@ def detect_provider() -> str:
 
 def current_model(provider: str | None = None) -> str:
     provider = provider or detect_provider()
-    if _RUNTIME.get("model"):
-        return _RUNTIME["model"]
+    store = _runtime_store()
+    if store.get("model"):
+        return store["model"]
     if provider == "anthropic" and os.getenv("MODEL"):
         return os.getenv("MODEL")
     return PROVIDERS.get(provider, {}).get("default_model") or MODEL
@@ -168,4 +193,4 @@ def pii_enabled() -> bool:
     if os.getenv("PII_MASKING") is not None:
         if os.getenv("PII_MASKING", "1").strip().lower() in {"0", "false", "non", "off"}:
             return False
-    return bool(_RUNTIME.get("pii", True))
+    return bool(_runtime_store().get("pii", True))
