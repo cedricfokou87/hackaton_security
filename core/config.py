@@ -122,6 +122,7 @@ _RUNTIME = {
     "pii": True,            # pseudonymisation avant envoi au modèle
     "api_key": "",          # clé saisie dans l'interface, mémoire de session uniquement
     "base_url": "",         # URL du fournisseur compatible OpenAI personnalisé
+    "session_keys": {},     # clés par fournisseur, mémoire uniquement
 }
 _THREAD_RUNTIME = threading.local()
 
@@ -136,7 +137,11 @@ def bind_thread_runtime(snapshot: dict | None = None) -> bool:
     if getattr(_THREAD_RUNTIME, "runtime", None) is not None and snapshot is None:
         return False
     base = dict(snapshot) if snapshot is not None else dict(_runtime_store())
-    _THREAD_RUNTIME.runtime = {k: base.get(k, _RUNTIME[k]) for k in _RUNTIME}
+    copied = {}
+    for k in _RUNTIME:
+        val = base.get(k, _RUNTIME[k])
+        copied[k] = dict(val) if isinstance(_RUNTIME[k], dict) else val
+    _THREAD_RUNTIME.runtime = copied
     return True
 
 
@@ -161,17 +166,26 @@ def env_flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in {"1", "true", "oui", "yes", "on"}
 
 
-def api_key_for(provider: str) -> str:
-    """Clé de session si elle vise ce fournisseur, sinon variable d'environnement. Jamais journalisée."""
-    store = _runtime_store()
-    runtime_key = (store.get("api_key") or "").strip()
-    runtime_provider = store.get("provider")
-    if runtime_key and (runtime_provider in (None, provider)):
-        return runtime_key
+def env_api_key(provider: str) -> str:
+    """Clé lue dans l'environnement, jamais journalisée."""
     if provider == "gemini":
         return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     env_key = (PROVIDERS.get(provider) or {}).get("env_key")
     return (os.getenv(env_key) or "").strip() if env_key else ""
+
+
+def api_key_for(provider: str) -> str:
+    """Clé de session si elle vise ce fournisseur, sinon variable d'environnement. Jamais journalisée."""
+    store = _runtime_store()
+    session_keys = store.get("session_keys") or {}
+    session_key = str(session_keys.get(provider) or "").strip()
+    if session_key:
+        return session_key
+    runtime_key = (store.get("api_key") or "").strip()
+    runtime_provider = store.get("provider")
+    if runtime_key and (runtime_provider in (None, provider)):
+        return runtime_key
+    return env_api_key(provider)
 
 
 def require_http_base_url(url: str | None) -> str:

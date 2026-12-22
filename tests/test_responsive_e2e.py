@@ -225,7 +225,7 @@ try:
         page.get_by_text("Demo mode (no API key)").click()
         page.wait_for_timeout(700)
         page.get_by_label("Provider").click()
-        page.get_by_role("option", name="OpenAI — missing key").click()
+        page.get_by_role("option", name="OpenAI — no key").click()
         page.wait_for_timeout(600)
         assert page.get_by_label("API key OpenAI (OPENAI_API_KEY)").count() >= 1
         page.get_by_text("Demo mode (no API key)").click()
