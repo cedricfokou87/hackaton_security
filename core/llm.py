@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -470,15 +471,61 @@ def _check_cancel(cancel_event):
         raise AuditCancelled("Audit arrêté par l'utilisateur")
 
 
+_read_timeout_local = threading.local()
+
+
+def set_read_timeout(tool_name: str | None = None) -> float:
+    value = config.read_timeout_for(tool_name)
+    _read_timeout_local.value = value
+    return value
+
+
+def current_read_timeout() -> float:
+    value = getattr(_read_timeout_local, "value", None)
+    return float(value) if value else float(config.LLM_TIMEOUT_S)
+
+
 def _client_timeout():
-    """None = pas de plafond, pour Anthropic / OpenAI / Groq."""
-    return config.LLM_TIMEOUT_S
+    """Timeout de lecture fini, jamais None."""
+    return current_read_timeout()
 
 
 def _httpx_timeout():
     import httpx
-    read = config.LLM_TIMEOUT_S
+    read = current_read_timeout()
     return httpx.Timeout(connect=15.0, read=read, write=30.0, pool=15.0)
+
+
+def error_summary(exc: Exception) -> str:
+    """Résumé court de la cause, sans clé API."""
+    text = redact_secrets(str(exc or ""))
+    low = text.lower()
+    status = http_status(exc)
+    if isinstance(exc, QuotaExceededError) or status == 429 or "429" in text:
+        return "HTTP 429 quota"
+    if "timeout" in low or "timed out" in low or "délai" in low:
+        return f"Timeout après {int(current_read_timeout())} s"
+    labels = {
+        500: "HTTP 500 Internal Server Error",
+        502: "HTTP 502 Bad Gateway",
+        503: "HTTP 503 Service Unavailable",
+        504: "HTTP 504 Gateway Timeout",
+        401: "HTTP 401 clé refusée",
+        403: "HTTP 403 accès refusé",
+        404: "HTTP 404 modèle introuvable",
+        400: "HTTP 400 requête refusée",
+    }
+    if status in labels:
+        return labels[status]
+    for code, label in labels.items():
+        if f"http {code}" in low or f" {code} " in f" {low} ":
+            return label
+    if "safety" in low or "blocked" in low:
+        return "Réponse bloquée (SAFETY)"
+    if "json" in low:
+        return "JSON invalide"
+    compact = " ".join(text.split())
+    return compact[:180] or type(exc).__name__
 
 
 def http_status(exc: Exception) -> int | None:
@@ -528,6 +575,7 @@ def _is_unavailable(exc: Exception) -> bool:
     return any(c in msg for c in (
         "503", "429", "404", "unavailable", "overloaded", "high demand", "resource_exhausted",
         "not found", "is not found", "update your code",
+        "timeout", "timed out", "500", "502", "504", "délai",
     ))
 
 
@@ -553,7 +601,7 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
                 if journal is not None:
                     journal.add(
                         "retry",
-                        f"{label} : arrêt immédiat ({type(e).__name__}), sans nouvel essai.",
+                        f"{label} : arrêt immédiat ({error_summary(e)}), sans nouvel essai.",
                         status="erreur",
                         kind="retry",
                         title="Réessai du modèle",
@@ -565,7 +613,7 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
             if journal is not None:
                 journal.add(
                     "retry",
-                    f"{label} : tentative {i + 1}/{attempts} en échec ({type(e).__name__})."
+                    f"{label} : tentative {i + 1}/{attempts} en échec ({error_summary(e)})."
                     + (" Nouvel essai après pause." if transient and i + 1 < attempts else " Abandon."),
                     status="alerte" if transient else "erreur",
                     kind="retry",
@@ -649,7 +697,7 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
 
     def _create(**kwargs):
         try:
-            return client.chat.completions.create(**kwargs)
+            return client.chat.completions.create(**kwargs, timeout=current_read_timeout())
         except Exception as e:
             msg = str(e).lower()
             adapted = dict(kwargs)
@@ -662,7 +710,7 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
                 changed = True
             if not changed:
                 raise
-            return client.chat.completions.create(**adapted)
+            return client.chat.completions.create(**adapted, timeout=current_read_timeout())
 
     try:
         resp = _create(
@@ -739,7 +787,11 @@ def _gemini_post(url: str, api_key: str, payload: dict, cancel_event=None):
         watcher = threading.Thread(target=_watch, daemon=True)
         watcher.start()
     try:
-        return client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
+        response = client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
+        _check_cancel(cancel_event)
+        return response
+    except AuditCancelled:
+        raise
     except Exception as e:
         if cancel_event is not None and cancel_event.is_set():
             raise AuditCancelled("Audit arrêté par l'utilisateur") from e
@@ -774,9 +826,11 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
         "toolConfig": {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tool["name"]]}},
         "generationConfig": {"maxOutputTokens": max(max_tokens, 4096), "temperature": 0.1},
     }
-    use_thinking = config.GEMINI_THINKING_BUDGET >= 0
-    if use_thinking:
-        payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": config.GEMINI_THINKING_BUDGET}
+    thinking_budget = config.GEMINI_THINKING_BUDGET
+    if os.getenv("GEMINI_THINKING_BUDGET") is None and tool.get("name") in config._LIGHT_TOOLS:
+        thinking_budget = 0
+    if thinking_budget >= 0:
+        payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": thinking_budget}
     r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
     # gemini-3.5-flash-lite renvoie un 400 générique, sans citer thinkingConfig.
     if r.status_code == 400 and "thinkingConfig" in payload["generationConfig"] and not _api_key_rejected(r.text):
@@ -851,6 +905,7 @@ def gemini_fallback_chain(model: str) -> list[str]:
 def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journal=None, cancel_event=None):
     """Retourne (sortie_structurée, usage{input_tokens, output_tokens})."""
     _check_cancel(cancel_event)
+    set_read_timeout(tool.get("name") if isinstance(tool, dict) else None)
     provider = config.detect_provider()
     remembered = remembered_gemini_model()
     model = remembered if provider == "gemini" and remembered else config.current_model(provider)
@@ -925,7 +980,7 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                 last = e
                 if i + 1 < len(chain) and _is_unavailable(e):
                     nxt = chain[i + 1]
-                    code = "404" if "404" in str(e) else ("429" if "429" in str(e) else "503")
+                    code = error_summary(e)
                     if journal is not None:
                         journal.add(
                             "repli",

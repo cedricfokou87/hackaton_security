@@ -69,8 +69,11 @@ def _run(handler, model="gemini-3.8-flash", cancel_event=None):
         httpx.Client = original
 
 
-# Pas de plafond de lecture par défaut
-assert config.LLM_TIMEOUT_S is None
+# Plafond de lecture fini par défaut
+assert config.LLM_TIMEOUT_S == 60
+assert config.read_timeout_for("classer_document") == 45
+assert config.read_timeout_for("enregistrer_constats_lot") == 90
+assert config.read_timeout_for(None) == 60
 seen = []
 
 def post_ok(url, params=None, json=None, timeout=None, headers=None):
@@ -86,8 +89,8 @@ if "GEMINI_THINKING_BUDGET" not in os.environ:
 if config.GEMINI_THINKING_BUDGET < 0:
     assert "thinkingConfig" not in gen
 assert isinstance(seen[0]["timeout"], httpx.Timeout)
-assert seen[0]["timeout"].read is None
-ok("appel Gemini par défaut sans thinkingConfig et aucun plafond de lecture")
+assert seen[0]["timeout"].read == 60
+ok("appel Gemini par défaut sans thinkingConfig et timeout de lecture fini")
 
 # HTTP 400 thinkingConfig : un seul nouvel essai
 old_budget = config.GEMINI_THINKING_BUDGET
@@ -269,5 +272,88 @@ finally:
 assert out["status"] == "ecart"
 assert any("gemini-3.8-flash" in u for u in urls)
 ok("HTTP 404 : bascule vers l'autre modèle Gemini actif")
+
+# Classification : thinkingBudget 0, puis repli sans thinkingConfig si 400
+llm.begin_audit()
+calls = []
+
+def post_classify(url, params=None, json=None, timeout=None, headers=None):
+    calls.append(dict(json["generationConfig"]))
+    if "thinkingConfig" in json["generationConfig"]:
+        return FakeResp(400, text=GENERIC_400)
+    payload = {
+        "candidates": [{"content": {"parts": [{"functionCall": {"name": "classer_document", "args": {"type": "politique"}}}]}}],
+        "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2},
+    }
+    return FakeResp(200, payload)
+
+classify_tool = {"name": "classer_document", "description": "Classe", "input_schema": {"type": "object", "properties": {"type": {"type": "string"}}}}
+original = httpx.Client
+FakeClient.handler = post_classify
+httpx.Client = FakeClient
+llm.set_read_timeout("classer_document")
+try:
+    out, _ = llm._gemini_call("systeme", "utilisateur", classify_tool, 200, "gemini-3.8-flash")
+finally:
+    httpx.Client = original
+assert out["type"] == "politique"
+assert calls[0]["thinkingConfig"]["thinkingBudget"] == 0
+assert "thinkingConfig" not in calls[1]
+assert FakeClient.last_timeout.read == 45
+ok("classer_document envoie thinkingBudget 0 et un timeout court")
+
+# Le journal de réessai contient la vraie cause
+llm.begin_audit()
+config.set_runtime(provider="gemini", model="gemini-3.8-flash", demo=False, api_key="")
+journal = Journal()
+urls = []
+
+def post_timeout_then_ok(url, params=None, json=None, timeout=None, headers=None):
+    urls.append(url)
+    if "gemini-3.8-flash" in url:
+        raise httpx.ReadTimeout("timed out")
+    return FakeResp(200, SUCCESS)
+
+old_retries, old_base = config.GEMINI_MAX_RETRIES, config.LLM_RETRY_BASE_S
+config.GEMINI_MAX_RETRIES = 1
+config.LLM_RETRY_BASE_S = 0.01
+FakeClient.handler = post_timeout_then_ok
+httpx.Client = FakeClient
+try:
+    out, _ = llm.call_tool("systeme", "utilisateur", TOOL, journal=journal)
+finally:
+    httpx.Client = original
+    config.GEMINI_MAX_RETRIES = old_retries
+    config.LLM_RETRY_BASE_S = old_base
+assert out["status"] == "ecart"
+retry_txt = " ".join(e["detail"] for e in journal.events)
+assert "Timeout après" in retry_txt
+assert "LLMError)" not in retry_txt
+assert any("gemini-3.5-flash-lite" in u for u in urls)
+assert any("bascule automatique" in e["detail"] for e in journal.events)
+ok("timeout : cause visible dans le journal et bascule vers flash-lite")
+
+# 429 : bascule aussi
+llm.begin_audit()
+config.set_runtime(provider="gemini", model="gemini-3.8-flash", demo=False, api_key="")
+urls.clear()
+
+def post_429_then_ok(url, params=None, json=None, timeout=None, headers=None):
+    urls.append(url)
+    if "gemini-3.8-flash" in url:
+        return FakeResp(429, text='{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}')
+    return FakeResp(200, SUCCESS)
+
+FakeClient.handler = post_429_then_ok
+httpx.Client = FakeClient
+journal = Journal()
+try:
+    out, _ = llm.call_tool("systeme", "utilisateur", TOOL, journal=journal)
+finally:
+    httpx.Client = original
+assert out["status"] == "ecart"
+assert any("gemini-3.5-flash-lite" in u for u in urls)
+assert any("bascule automatique" in e["detail"] for e in journal.events)
+ok("HTTP 429 : bascule automatique vers gemini-3.5-flash-lite")
 
 print("\nTOUS LES TESTS GEMINI PASSENT")

@@ -70,19 +70,35 @@ MODEL = os.getenv("MODEL", PROVIDERS["anthropic"]["default_model"])
 # Réessais sur erreurs transitoires d'API
 LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 LLM_RETRY_BASE_S = float(os.getenv("LLM_RETRY_BASE_S", "1.0"))
-def _read_timeout():
-    """None = pas de plafond de lecture, sauf si LLM_TIMEOUT_S est défini et strictement positif."""
-    raw = os.getenv("LLM_TIMEOUT_S")
+def _positive_seconds(name: str):
+    raw = os.getenv(name)
     if raw is None or not str(raw).strip():
         return None
     try:
         val = float(raw)
     except ValueError:
         return None
-    return None if val <= 0 else val
+    return val if val > 0 else None
 
 
-LLM_TIMEOUT_S = _read_timeout()
+# Plafond de lecture fini. LLM_READ_TIMEOUT (ou l'ancien LLM_TIMEOUT_S) surcharge tous les appels.
+LLM_READ_TIMEOUT = _positive_seconds("LLM_READ_TIMEOUT") or _positive_seconds("LLM_TIMEOUT_S")
+LLM_TIMEOUT_S = LLM_READ_TIMEOUT or 60.0
+LLM_READ_TIMEOUT_LIGHT = 45.0
+LLM_READ_TIMEOUT_BATCH = 90.0
+_LIGHT_TOOLS = {"classer_document", "enregistrer_extraction", "extraire_faits"}
+_BATCH_TOOLS = {"enregistrer_constats_lot", "enregistrer_constat"}
+
+
+def read_timeout_for(tool_name: str | None = None) -> float:
+    """Timeout de lecture en secondes, jamais illimité."""
+    if LLM_READ_TIMEOUT:
+        return float(LLM_READ_TIMEOUT)
+    if tool_name in _LIGHT_TOOLS:
+        return LLM_READ_TIMEOUT_LIGHT
+    if tool_name in _BATCH_TOOLS:
+        return LLM_READ_TIMEOUT_BATCH
+    return float(LLM_TIMEOUT_S)
 # -1 = ne pas envoyer thinkingConfig (défaut : gemini-3.5-flash-lite refuse thinkingBudget 0)
 # >= 0 = envoyer thinkingBudget uniquement si GEMINI_THINKING_BUDGET est défini explicitement
 GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET", "-1"))
