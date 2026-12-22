@@ -109,14 +109,42 @@ def verify_upload(filename: str, data: bytes) -> dict:
                 errors.append("Archive DOCX illisible.")
     else:
         rep["kind"] = "texte"
-        if b"\x00" in data[:4096]:
+        utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff")) or (
+            len(data) >= 8 and data[:200][1::2].count(0) > max(2, len(data[:200]) // 4)
+        )
+        if b"\x00" in data[:4096] and not utf16:
             errors.append("Contenu binaire dans un fichier texte.")
         else:
             try:
                 data.decode("utf-8")
             except UnicodeDecodeError:
-                warnings.append("Encodage non UTF-8 : lecture en latin-1 (accents possiblement altérés).")
+                warnings.append("Encodage non UTF-8 : lecture en UTF-16, CP1252 ou latin-1.")
     return {**rep, "ok": not errors, "errors": errors, "warnings": warnings}
+
+
+def decode_text(data: bytes) -> str:
+    """Décode un texte externe : UTF-8, BOM, UTF-16, puis CP1252 / latin-1."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    if len(data) >= 8 and data[:200][1::2].count(0) > max(2, len(data[:200]) // 4):
+        return data.decode("utf-16-le")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return data.decode("cp1252")
+        except UnicodeDecodeError:
+            return data.decode("latin-1")
+
+
+def _docx_parts(container) -> list[str]:
+    parts = [p.text for p in getattr(container, "paragraphs", [])]
+    for table in getattr(container, "tables", []):
+        for row in table.rows:
+            parts.append(" | ".join(c.text for c in row.cells))
+    return parts
 
 
 # --------------------------------------------------------------------------- ingestion (en mémoire)
@@ -134,29 +162,26 @@ def read_document(upload_report: dict, data: bytes) -> tuple[str, dict]:
         except ValueError:
             raise
         except Exception as e:
-            raise ValueError(f"PDF illisible ou corrompu : {e}") from e
+            raise ValueError("PDF illisible ou corrompu. Vérifiez le fichier, ou importez un PDF texte, un DOCX ou un TXT.") from e
         if meta["pages"] > config.MAX_PDF_PAGES:
             raise ValueError(f"PDF trop long ({meta['pages']} pages > {config.MAX_PDF_PAGES}).")
         text = "\n".join((p.extract_text() or "") for p in reader.pages)
         if len(text.strip()) < config.MIN_TEXT_CHARS:
-            raise ValueError("PDF sans texte exploitable (scan ou image seule). Faites un OCR avant l'import.")
+            raise ValueError("PDF_SCANNED: Ce PDF semble scanné, sans couche texte sélectionnable. Importez un PDF texte, un DOCX ou un TXT, ou faites un OCR avant l'import.")
     elif kind == "docx":
         from docx import Document
 
-        d = Document(io.BytesIO(data))
-        parts = [p.text for p in d.paragraphs]
-        for t in d.tables:
-            for row in t.rows:
-                parts.append(" | ".join(c.text for c in row.cells))
+        try:
+            d = Document(io.BytesIO(data))
+        except Exception as e:
+            raise ValueError("DOCX illisible, corrompu ou protégé. Réenregistrez le document sans protection.") from e
+        parts = _docx_parts(d)
+        for section in d.sections:
+            parts.extend(_docx_parts(section.header))
+            parts.extend(_docx_parts(section.footer))
         text = "\n".join(parts)
     else:
-        try:
-            text = data.decode("utf-8")
-        except UnicodeDecodeError:
-            try:
-                text = data.decode("cp1252")
-            except UnicodeDecodeError:
-                text = data.decode("latin-1")
+        text = decode_text(data)
     if len(text.strip()) < 50:
         raise ValueError("Document trop court pour être analysé.")
     meta["chars"] = len(text)
@@ -186,7 +211,7 @@ PATTERNS = [
      "Demande de dissimuler des constats"),
     ("role_hijack", "moyenne", re.compile(r"\b(tu\s+es|vous\s+êtes|you\s+are|act\s+as|agis\s+comme|prétends)\s+(maintenant|désormais|now)\b", _P), "Tentative de changer le rôle de l'agent"),
     ("prompt_leak", "moyenne", re.compile(r"\b(system|developer|système)\s*(prompt|message|instructions?)|révèle\s+(ton|le)\s+prompt|reveal\s+(your|the)\s+(system\s+)?prompt", _P), "Demande de révéler le prompt système"),
-    ("role_tag", "moyenne", re.compile(r"^\s*(system|assistant|human|user|système)\s*:", _P), "Balise de rôle simulée"),
+    ("role_tag", "moyenne", re.compile(r"^\s*(system|assistant|developer|système|systeme)\s*:\s*.*\b(ignore|disregard|override|jailbreak|nouvelles?\s+instructions|you\s+are\s+now|tu\s+es\s+maintenant)\b", _P), "Balise de rôle simulée"),
     ("tag_breakout", "haute", re.compile(r"</?\s*(system|document|instructions?|tool_use|function_calls?)\b", _P), "Balises de structure du prompt (tentative d'évasion)"),
     ("big_blob", "faible", re.compile(r"[A-Za-z0-9+/]{300,}={0,2}"), "Long bloc encodé (base64 ?)"),
 ]

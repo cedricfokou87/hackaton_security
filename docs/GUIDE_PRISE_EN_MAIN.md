@@ -29,8 +29,8 @@ Pour le document `samples/fiche_injection.txt`, l'audit s'interrompt tant que vo
 
 | Fournisseur | Variable | Exemple de modèle |
 |---|---|---|
-| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` |
-| OpenAI | `OPENAI_API_KEY` | `gpt-4o-mini` |
+| Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-5-6` |
+| OpenAI | `OPENAI_API_KEY` | `gpt-5-mini` |
 | Google Gemini | `GEMINI_API_KEY` ou `GOOGLE_API_KEY` | `gemini-3.5-flash-lite` |
 | Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 

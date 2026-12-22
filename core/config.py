@@ -19,14 +19,14 @@ PROVIDERS = {
     "anthropic": {
         "label": "Anthropic",
         "env_key": "ANTHROPIC_API_KEY",
-        "default_model": os.getenv("MODEL", "claude-sonnet-4-5"),
-        "models": ["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
+        "default_model": os.getenv("MODEL", "claude-sonnet-5-6"),
+        "models": ["claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-4-6"],
     },
     "openai": {
         "label": "OpenAI",
         "env_key": "OPENAI_API_KEY",
-        "default_model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"],
+        "default_model": os.getenv("OPENAI_MODEL", "gpt-5-mini"),
+        "models": ["gpt-5-mini", "gpt-5-nano", "gpt-5.2", "gpt-4.1", "gpt-6.2-sol"],
     },
     "gemini": {
         "label": "Google Gemini",
@@ -52,8 +52,8 @@ PROVIDERS = {
         "label": "OpenRouter",
         "env_key": "OPENROUTER_API_KEY",
         "base_url": "https://openrouter.ai/api/v1",
-        "default_model": os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini"),
-        "models": ["openai/gpt-4o-mini", "anthropic/claude-sonnet-4-5", "google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct"],
+        "default_model": os.getenv("OPENROUTER_MODEL", "openai/gpt-5-mini"),
+        "models": ["anthropic/claude-sonnet-5-6", "openai/gpt-5-mini", "google/gemini-3.5-flash-lite", "x-ai/grok-4.3", "qwen/qwen3-32b"],
     },
     "custom": {
         "label": "Compatible OpenAI personnalisé (DeepSeek, Ollama…)",

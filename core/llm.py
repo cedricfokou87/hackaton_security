@@ -592,7 +592,7 @@ def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: 
     cache_key = _cache_key("anthropic", key)
     if cache_key not in _clients:
         from anthropic import Anthropic
-        _clients[cache_key] = Anthropic(api_key=key or None, timeout=_client_timeout())
+        _clients[cache_key] = Anthropic(api_key=key or None, timeout=_client_timeout(), max_retries=0)
     resp = _clients[cache_key].messages.create(
         model=model,
         max_tokens=max_tokens,
@@ -646,8 +646,26 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
         },
     }
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def _create(**kwargs):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except Exception as e:
+            msg = str(e).lower()
+            adapted = dict(kwargs)
+            changed = False
+            if "max_tokens" in adapted and ("max_completion_tokens" in msg or "max_tokens" in msg and "not supported" in msg):
+                adapted["max_completion_tokens"] = adapted.pop("max_tokens")
+                changed = True
+            if "temperature" in adapted and "temperature" in msg:
+                adapted.pop("temperature", None)
+                changed = True
+            if not changed:
+                raise
+            return client.chat.completions.create(**adapted)
+
     try:
-        resp = client.chat.completions.create(
+        resp = _create(
             model=model,
             max_tokens=max_tokens,
             messages=messages,
@@ -663,7 +681,7 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
             + "\n\nRéponds uniquement par un objet JSON strictement conforme à ce schéma, sans texte autour : "
             + schema_txt
         )
-        resp = client.chat.completions.create(
+        resp = _create(
             model=model,
             max_tokens=max_tokens,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": fallback_user}],
@@ -944,7 +962,7 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                     raise quota from e
                 raise
 
-        compat = provider in {"openai", "groq", "xai", "openrouter", "custom"}
+        compat = provider in {"anthropic", "openai", "groq", "xai", "openrouter", "custom"}
         candidates = [model]
         if compat:
             for item in (config.PROVIDERS.get(provider) or {}).get("models") or []:

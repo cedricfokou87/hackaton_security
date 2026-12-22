@@ -14,6 +14,8 @@ ARTICLES = {a["numero"]: a for a in _DATA["articles"]}
 def norm(s: str) -> str:
     """Normalisation tolérante à la ponctuation (jamais aux mots) pour comparer citation et source."""
     s = unicodedata.normalize("NFKC", s or "").lower()
+    s = s.replace("\u00ad", "")
+    s = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", s)
     s = re.sub(r"\(\d+\)", " ", s)
     s = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]", "", s)
     s = re.sub(r"[’‘`´]", "'", s)

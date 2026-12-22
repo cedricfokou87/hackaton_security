@@ -311,7 +311,7 @@ with st.sidebar:
             if models and model_key in ss and ss.get(model_key) not in models:
                 ss[model_key] = models[0]
             model = st.selectbox(tr("model"), models, index=idx, key=model_key) if models else env_model
-            if provider in {"xai", "openrouter", "groq"}:
+            if provider in {"anthropic", "openai", "gemini", "xai", "openrouter", "groq"}:
                 custom_model = st.text_input(
                     tr("custom_model"),
                     key=f"custom_model_{provider}",
@@ -597,7 +597,18 @@ with tab_import:
                 st.write(f"• {e}")
             if run.security.get("error"):
                 err = str(run.security["error"])
-                st.error(err.split(" Détail : ")[0])
+                shown = err.split(" Détail : ")[0]
+                if shown.startswith("PDF_SCANNED:"):
+                    shown = i18n.mapped("stop", "pdf_scanned", _lang())
+                elif "PDF illisible ou corrompu" in shown:
+                    shown = i18n.mapped("stop", "pdf_corrupt", _lang())
+                elif "PDF chiffré" in shown:
+                    shown = i18n.mapped("stop", "pdf_encrypted", _lang())
+                elif "DOCX illisible" in shown:
+                    shown = i18n.mapped("stop", "docx_corrupt", _lang())
+                elif "trop court" in shown:
+                    shown = i18n.mapped("stop", "doc_too_short", _lang())
+                st.error(shown)
                 if " Détail : " in err or len(err) > 180:
                     with st.expander("Détail technique"):
                         st.code(err)

@@ -7,6 +7,11 @@ STOP_MSG = {
     "fr": {
         "upload_refuse": "Upload refusé par les contrôles de sécurité.",
         "document_illisible": "Document illisible.",
+        "pdf_scanned": "Ce PDF semble scanné, sans couche texte sélectionnable. Importez un PDF texte, un DOCX ou un TXT, ou faites un OCR avant l'import.",
+        "pdf_corrupt": "PDF illisible ou corrompu. Vérifiez le fichier, ou importez un PDF texte, un DOCX ou un TXT.",
+        "pdf_encrypted": "PDF chiffré : illisible. Retirez la protection avant l'import.",
+        "docx_corrupt": "DOCX illisible, corrompu ou protégé. Réenregistrez le document sans protection.",
+        "doc_too_short": "Document trop court pour être analysé.",
         "injection_suspecte": "Analyse suspendue : le document contient des motifs d'injection de prompt (voir ci-dessous).",
         "hors_perimetre": "Document hors périmètre ou type incertain : choisissez le type manuellement.",
         "erreur_modele": "Erreur lors de l'appel au modèle.",
@@ -17,6 +22,11 @@ STOP_MSG = {
     "en": {
         "upload_refuse": "Upload rejected by the security checks.",
         "document_illisible": "Unreadable document.",
+        "pdf_scanned": "This PDF looks scanned, with no selectable text layer. Upload a text PDF, a DOCX or a TXT file, or run OCR before import.",
+        "pdf_corrupt": "Unreadable or corrupted PDF. Check the file, or upload a text PDF, a DOCX or a TXT file.",
+        "pdf_encrypted": "Encrypted PDF: unreadable. Remove the protection before import.",
+        "docx_corrupt": "Unreadable, corrupted or protected DOCX. Save the document again without protection.",
+        "doc_too_short": "Document too short to analyse.",
         "injection_suspecte": "Analysis paused: the document contains prompt-injection patterns (see below).",
         "hors_perimetre": "Document out of scope or type uncertain: choose the type manually.",
         "erreur_modele": "Error while calling the model.",
