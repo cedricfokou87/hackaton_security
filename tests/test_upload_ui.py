@@ -6,6 +6,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import os
+os.environ.setdefault("AUDIT_CACHE", "0")
+
 ok = lambda m: print("  OK ", m)
 
 source = (ROOT / "core" / "i18n.py").read_text(encoding="utf-8")

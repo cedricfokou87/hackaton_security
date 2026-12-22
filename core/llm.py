@@ -641,14 +641,22 @@ def _anthropic_call(system: str, user: str, tool: dict, max_tokens: int, model: 
     if cache_key not in _clients:
         from anthropic import Anthropic
         _clients[cache_key] = Anthropic(api_key=key or None, timeout=_client_timeout(), max_retries=0)
-    resp = _clients[cache_key].messages.create(
+    create_kwargs = dict(
         model=model,
         max_tokens=max_tokens,
         system=system,
         tools=[tool],
         tool_choice={"type": "tool", "name": tool["name"]},
         messages=[{"role": "user", "content": user}],
+        temperature=config.LLM_TEMPERATURE,
     )
+    try:
+        resp = _clients[cache_key].messages.create(**create_kwargs)
+    except Exception as e:
+        if "temperature" not in str(e).lower():
+            raise
+        create_kwargs.pop("temperature", None)
+        resp = _clients[cache_key].messages.create(**create_kwargs)
     _check_cancel(cancel_event)
     usage = {"input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens}
     if getattr(resp, "stop_reason", None) == "max_tokens":
@@ -705,9 +713,14 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
             if "max_tokens" in adapted and ("max_completion_tokens" in msg or "max_tokens" in msg and "not supported" in msg):
                 adapted["max_completion_tokens"] = adapted.pop("max_tokens")
                 changed = True
-            if "temperature" in adapted and "temperature" in msg:
+            if "temperature" in adapted and "temperature" in msg and "unsupported" in msg:
+                # Garder temperature=0 si le fournisseur l'accepte ; ne la retirer que si elle est refusée.
                 adapted.pop("temperature", None)
                 changed = True
+            for optional in ("seed", "top_k", "top_p"):
+                if optional in adapted and optional in msg:
+                    adapted.pop(optional, None)
+                    changed = True
             if not changed:
                 raise
             return client.chat.completions.create(**adapted, timeout=current_read_timeout())
@@ -719,6 +732,10 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
             messages=messages,
             tools=[fn],
             tool_choice={"type": "function", "function": {"name": tool["name"]}},
+            temperature=config.LLM_TEMPERATURE,
+            top_p=config.LLM_TOP_P,
+            top_k=config.LLM_TOP_K,
+            seed=config.LLM_SEED,
         )
     except Exception as e:
         if not _tool_choice_rejected(e):
@@ -734,6 +751,10 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
             max_tokens=max_tokens,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": fallback_user}],
             response_format={"type": "json_object"},
+            temperature=config.LLM_TEMPERATURE,
+            top_p=config.LLM_TOP_P,
+            top_k=config.LLM_TOP_K,
+            seed=config.LLM_SEED,
         )
     _check_cancel(cancel_event)
     usage_raw = resp.usage
@@ -824,7 +845,13 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
             "parameters": schema,
         }]}],
         "toolConfig": {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tool["name"]]}},
-        "generationConfig": {"maxOutputTokens": max(max_tokens, 4096), "temperature": 0.1},
+        "generationConfig": {
+            "maxOutputTokens": max(max_tokens, 4096),
+            "temperature": config.LLM_TEMPERATURE,
+            "topP": config.LLM_TOP_P,
+            "topK": config.LLM_TOP_K,
+            "seed": config.LLM_SEED,
+        },
     }
     thinking_budget = config.GEMINI_THINKING_BUDGET
     if os.getenv("GEMINI_THINKING_BUDGET") is None and tool.get("name") in config._LIGHT_TOOLS:
@@ -833,6 +860,15 @@ def _gemini_call(system: str, user: str, tool: dict, max_tokens: int, model: str
         payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": thinking_budget}
     r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
     # gemini-3.5-flash-lite renvoie un 400 générique, sans citer thinkingConfig.
+    if r.status_code == 400 and not _api_key_rejected(r.text):
+        dropped = False
+        for field in ("seed", "topK", "topP"):
+            if field in payload["generationConfig"] and field.lower() in (r.text or "").lower():
+                payload["generationConfig"].pop(field, None)
+                dropped = True
+        if dropped:
+            payload["generationConfig"]["temperature"] = config.LLM_TEMPERATURE
+            r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)
     if r.status_code == 400 and "thinkingConfig" in payload["generationConfig"] and not _api_key_rejected(r.text):
         payload["generationConfig"].pop("thinkingConfig", None)
         r = _gemini_post(url, api_key, payload, cancel_event=cancel_event)

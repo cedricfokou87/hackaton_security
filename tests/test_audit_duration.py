@@ -9,6 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import os
+os.environ.setdefault("AUDIT_CACHE", "0")
+
 from core import config, export, llm, pipeline, workflow
 from core.journal import Journal
 from pypdf import PdfReader

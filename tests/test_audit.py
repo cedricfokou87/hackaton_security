@@ -7,6 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import os
+os.environ.setdefault("AUDIT_CACHE", "0")
+
 from core import config, export, llm, pipeline, pii, security, workflow
 from core.lawindex import quote_in
 

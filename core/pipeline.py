@@ -10,21 +10,20 @@ Garde-fous centraux :
 """
 import hashlib
 import json
+import os
 import re
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-
 import yaml
 
-from . import config, doctype, llm, pii, prompts, security
+from . import audit_cache, config, doctype, llm, pii, prompts, security
 from .journal import Journal, now
 from .lawindex import ARTICLES, LAW_NAME, get as get_article, passages_for_articles, quote_in, search_passages
 
 CHECKLIST = yaml.safe_load((config.ROOT / "data" / "checklist.yaml").read_text(encoding="utf-8"))
 FIELDS = CHECKLIST["fields"]
-CRITERIA = CHECKLIST["criteria"]
+CRITERIA = sorted(CHECKLIST["criteria"], key=lambda c: c["id"])
 CRITERIA_BY_ID = {c["id"]: c for c in CRITERIA}
 
 
@@ -637,7 +636,7 @@ def evaluate_in_batches(run: AuditRun, doc: str, doc_type: str, doc_label: str, 
     """Évalue la grille par lots groupés, puis vérifie chaque constat."""
     pending = []
     done = dict(prior or {})
-    for c in CRITERIA:
+    for c in sorted(CRITERIA, key=lambda item: item["id"]):
         if c["id"] in done:
             continue
         if c.get("only_types") and doc_type not in c["only_types"]:
@@ -647,47 +646,42 @@ def evaluate_in_batches(run: AuditRun, doc: str, doc_type: str, doc_label: str, 
     run._partial_findings = done
 
     size = max(1, config.EVAL_BATCH_SIZE)
+    pending = sorted(pending, key=lambda item: item["id"])
     batches = _evaluation_batches(pending, size)
-    runtime = config.get_runtime()
     inherited_model = llm.remembered_gemini_model()
 
     def _eval_batch(batch):
-        config.bind_thread_runtime(runtime)
+        # Même thread que l'audit : ne pas délier le runtime de session.
         llm.set_remembered_gemini_model(inherited_model)
+        if cancel_event is not None and cancel_event.is_set():
+            raise AuditCancelled("Audit arrêté par l'utilisateur")
         try:
-            if cancel_event is not None and cancel_event.is_set():
-                raise AuditCancelled("Audit arrêté par l'utilisateur")
-            try:
-                parsed = _call_batch(run, batch, doc, doc_label)
-            except (AuditCancelled, llm.AuditCancelled, llm.QuotaExceededError):
-                raise
-            except Exception as e:
-                run.journal.add("evaluation", f"Lot en échec ({e}) : reprise groupée des critères manquants.", status="alerte")
-                parsed = {}
-            local = _apply_batch_items(run, batch, parsed, doc)
-            return local, llm.remembered_gemini_model()
-        finally:
-            config.unbind_thread_runtime()
+            parsed = _call_batch(run, batch, doc, doc_label)
+        except (AuditCancelled, llm.AuditCancelled, llm.QuotaExceededError):
+            raise
+        except Exception as e:
+            run.journal.add("evaluation", f"Lot en échec ({e}) : reprise groupée des critères manquants.", status="alerte")
+            parsed = {}
+        local = _apply_batch_items(run, batch, parsed, doc)
+        return local, llm.remembered_gemini_model()
 
     quota_err = None
     cancel_err = None
     if batches:
-        workers = min(len(batches), 4)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(_eval_batch, batch) for batch in batches]
-            for fut in futures:
-                try:
-                    local, worker_model = fut.result()
-                except (AuditCancelled, llm.AuditCancelled) as e:
-                    cancel_err = e
-                    continue
-                except llm.QuotaExceededError as e:
-                    quota_err = e
-                    continue
-                done.update(local)
-                run._partial_findings = done
-                if worker_model:
-                    llm.set_remembered_gemini_model(worker_model)
+        # Ordre canonique : les lots sont évalués l'un après l'autre, jamais selon l'ordre d'arrivée des threads.
+        for batch in batches:
+            try:
+                local, worker_model = _eval_batch(batch)
+            except (AuditCancelled, llm.AuditCancelled) as e:
+                cancel_err = e
+                break
+            except llm.QuotaExceededError as e:
+                quota_err = e
+                break
+            done.update(local)
+            run._partial_findings = done
+            if worker_model:
+                llm.set_remembered_gemini_model(worker_model)
     if cancel_err:
         raise cancel_err
     if quota_err:
@@ -797,31 +791,84 @@ def final_view(f: dict) -> dict:
             "niveau": "aucun" if excluded else level_for(f, status)}
 
 
+STATUS_VALUE = {
+    "conforme": 1.0,
+    "partiel": 0.5,
+    "information_manquante": 0.5,
+    "ecart": 0.0,
+}
+
+
+def criterion_weight(finding: dict) -> int:
+    if finding.get("nature") == "bonne_pratique":
+        return config.LEVEL_WEIGHT["faible"]
+    return config.LEVEL_WEIGHT.get(finding.get("severity"), 1)
+
+
+def scored_value(finding: dict) -> float | None:
+    """Valeur déterministe d'un critère. None = exclu du dénominateur."""
+    view = final_view(finding)
+    if view["excluded"] or view["status"] in ("non_applicable", "indetermine", "rejete"):
+        return None
+    status = view["status"]
+    if status == "conforme" and not (finding.get("doc_quotes") or []):
+        return 0.5
+    return STATUS_VALUE.get(status)
+
+
 def compute_score(findings: list[dict]) -> dict:
-    """Score pondéré par gravité. Les 'indéterminés' sont encadrés (min/max) et jamais comptés comme conformes."""
-    num = den = und_w = 0
+    """Score 100 % calculé en Python. CONFORME=1, PARTIEL/information manquante=0.5, NON_CONFORME=0."""
+    num = den = und_w = 0.0
     n_dec = n_und = 0
-    for f in findings:
-        v = final_view(f)
-        if v["excluded"] or v["status"] == "non_applicable":
+    counts = {"conforme": 0, "partiel": 0, "non_conforme": 0, "non_applicable": 0, "indetermine": 0}
+    rows = []
+    for f in sorted(findings, key=lambda item: item.get("criterion_id") or ""):
+        view = final_view(f)
+        weight = criterion_weight(f)
+        if view["excluded"] or view["status"] == "non_applicable":
+            counts["non_applicable"] += 1
+            rows.append({"id": f.get("criterion_id"), "valeur": None, "poids": weight, "statut": "non_applicable"})
             continue
-        w = config.LEVEL_WEIGHT["faible" if f["nature"] == "bonne_pratique" else f["severity"]]
-        if v["status"] == "indetermine":
-            und_w += w
+        if view["status"] == "indetermine":
+            counts["indetermine"] += 1
+            und_w += weight
             n_und += 1
+            rows.append({"id": f.get("criterion_id"), "valeur": None, "poids": weight, "statut": "indetermine"})
+            continue
+        value = scored_value(f)
+        if value is None:
+            continue
+        if value == 1.0:
+            counts["conforme"] += 1
+            label = "conforme"
+        elif value == 0.5:
+            counts["partiel"] += 1
+            label = "partiel"
         else:
-            den += w
-            n_dec += 1
-            if v["status"] == "conforme":
-                num += w
+            counts["non_conforme"] += 1
+            label = "non_conforme"
+        num += weight * value
+        den += weight
+        n_dec += 1
+        rows.append({"id": f.get("criterion_id"), "valeur": value, "poids": weight, "statut": label})
     total = den + und_w
     score = round(100 * num / den, 1) if den else None
     smin = round(100 * num / total, 1) if total else None
     smax = round(100 * (num + und_w) / total, 1) if total else None
     band = None if score is None else ("élevé" if score >= 85 else "partiel" if score >= 60 else "faible")
-    return {"score": score, "min": smin, "max": smax, "decided": n_dec, "undecided": n_und, "niveau_conformite": band,
-            "method": "Σ poids(conforme) / Σ poids(constats tranchés). Poids : critique 4, haute 3, moyenne 2, faible 1 (bonne pratique = faible). "
-                      "Non applicable et constats écartés par l'humain exclus. Indéterminés exclus du score, encadrés par min/max."}
+    applicable = counts["conforme"] + counts["partiel"] + counts["non_conforme"]
+    method = (
+        "Score = 100 × Σ (poids × valeur) / Σ poids, calculé uniquement en Python. "
+        "Valeurs : CONFORME = 1, PARTIEL = 0,5 (information manquante, ou conforme sans citation vérifiée), "
+        "NON_CONFORME = 0. NON_APPLICABLE et indéterminé exclus du dénominateur. "
+        "Poids : critique 4, haute 3, moyenne 2, faible 1 ; bonne pratique = faible. "
+        f"Version de score {config.SCORING_VERSION}."
+    )
+    return {
+        "score": score, "min": smin, "max": smax, "decided": n_dec, "undecided": n_und, "niveau_conformite": band,
+        "method": method, "counts": counts, "applicable": applicable, "rows": rows,
+        "scoring_version": config.SCORING_VERSION, "deterministic": True,
+    }
 
 
 def compute_metrics(run: AuditRun) -> dict:
@@ -1023,15 +1070,92 @@ def _merge_extraction(a: dict, b: dict, full_doc: str) -> dict:
     return out
 
 
+def _cache_model_name() -> str:
+    provider = config.detect_provider()
+    return f"{provider}:{config.current_model(provider)}"
+
+
+def _cache_extra(run: AuditRun) -> str:
+    return "|".join([
+        str(run.forced_type or ""),
+        "1" if run.accept_suspect else "0",
+        "1" if (run.pii or {}).get("enabled") else "0",
+    ])
+
+
+def _store_audit_cache(run: AuditRun, data: bytes, language: str) -> None:
+    if run.stop_reason:
+        return
+    key = audit_cache.cache_key(
+        audit_cache.document_sha256(data), _cache_model_name(), language or "fr", _cache_extra(run),
+    )
+    audit_cache.put(key, {
+        "filename": run.filename,
+        "doc_sha": run.doc_sha,
+        "upload": run.upload,
+        "security": run.security,
+        "doctype": run.doctype,
+        "extraction": run.extraction,
+        "findings": run.findings,
+        "score": run.score,
+        "metrics": run.metrics,
+        "usage": run.usage,
+        "pii": run.pii,
+        "journal": run.journal.to_list(),
+        "provider": run.provider,
+        "model": run.model,
+        "demo": run.demo,
+        "audit_duration_ms": run.audit_duration_ms,
+        "audit_duration_s": run.audit_duration_s,
+        "language": language or "fr",
+    })
+
+
+def _load_audit_cache(data: bytes, language: str, extra: str = "") -> AuditRun | None:
+    sha = audit_cache.document_sha256(data)
+    key = audit_cache.cache_key(sha, _cache_model_name(), language or "fr", extra)
+    payload = audit_cache.get(key)
+    if not payload:
+        return None
+    run = AuditRun(payload.get("filename") or "document")
+    run.doc_sha = payload.get("doc_sha") or sha
+    run.upload = payload.get("upload")
+    run.security = payload.get("security") or run.security
+    run.doctype = payload.get("doctype")
+    run.extraction = payload.get("extraction") or {}
+    run.findings = payload.get("findings") or []
+    run.score = payload.get("score") or {}
+    run.metrics = payload.get("metrics") or {}
+    run.usage = payload.get("usage") or run.usage
+    run.pii = payload.get("pii") or run.pii
+    run.provider = payload.get("provider") or run.provider
+    run.model = payload.get("model") or run.model
+    run.demo = bool(payload.get("demo"))
+    run.audit_duration_ms = int(payload.get("audit_duration_ms") or 0)
+    run.audit_duration_s = float(payload.get("audit_duration_s") or 0)
+    run.language = language or "fr"
+    run.cache_hit = True
+    run.journal.events = [dict(ev) for ev in payload.get("journal") or []]
+    run.journal.add(
+        "cache",
+        f"Résultat déterministe relu depuis le cache SHA-256 ({sha[:16]}…). Même document, même modèle, même langue.",
+        title="Cache SHA-256",
+        resources={"sha256": sha, "cache": True, "scoring_version": config.SCORING_VERSION},
+    )
+    return run
+
+
 def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
               progress=None, on_event=None, pii_enabled: bool | None = None, cancel_event=None,
-              checkpoint: dict | None = None, long_doc_mode: str = "truncate") -> AuditRun:
+              checkpoint: dict | None = None, long_doc_mode: str = "truncate",
+              language: str = "fr", force_reeval: bool = False) -> AuditRun:
     owned = config.bind_thread_runtime()
     try:
         return _run_audit_bound(
             filename, data, accept_suspect=accept_suspect, forced_type=forced_type,
             progress=progress, on_event=on_event, pii_enabled=pii_enabled, cancel_event=cancel_event,
             checkpoint=checkpoint, long_doc_mode=long_doc_mode,
+            language=language, force_reeval=force_reeval,
         )
     finally:
         if owned:
@@ -1040,7 +1164,8 @@ def run_audit(filename: str, data: bytes, *, accept_suspect: bool = False, force
 
 def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False, forced_type: str | None = None,
                      progress=None, on_event=None, pii_enabled: bool | None = None, cancel_event=None,
-                     checkpoint: dict | None = None, long_doc_mode: str = "truncate") -> AuditRun:
+                     checkpoint: dict | None = None, long_doc_mode: str = "truncate",
+                     language: str = "fr", force_reeval: bool = False) -> AuditRun:
     p = progress or (lambda *_: None)
     run = AuditRun(filename)
     run.cancel_event = cancel_event
@@ -1059,7 +1184,23 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             pii_enabled = bool(checkpoint.get("pii_enabled"))
     run.forced_type = forced_type
     run.accept_suspect = accept_suspect
+    run.language = language or "fr"
+    run.cache_hit = False
     use_pii = config.pii_enabled() if pii_enabled is None else bool(pii_enabled)
+    cache_on = os.getenv("AUDIT_CACHE", "1") != "0"
+    if cache_on and data and not checkpoint and not force_reeval:
+        extra = "|".join([
+            str(forced_type or ""),
+            "1" if accept_suspect else "0",
+            "1" if use_pii else "0",
+        ])
+        cached = _load_audit_cache(data, language or "fr", extra)
+        if cached is not None:
+            cached.journal.on_event = on_event
+            if on_event:
+                for event in cached.journal.to_list():
+                    on_event(event)
+            return cached
 
     def _stop_if_cancelled():
         if _cancelled(cancel_event):
@@ -1246,7 +1387,7 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             for c in CRITERIA:
                 if c["id"] in merged and "niveau" not in merged[c["id"]]:
                     merged[c["id"]] = _finalize_finding(run, merged[c["id"]], c, llm_text, None, time.time())
-            run.findings = [merged[c["id"]] for c in CRITERIA if c["id"] in merged]
+            run.findings = [merged[c["id"]] for c in sorted(CRITERIA, key=lambda item: item["id"]) if c["id"] in merged]
         else:
             if not (checkpoint and checkpoint.get("extraction")):
                 run.extraction = extract(run, llm_text, label)
@@ -1303,6 +1444,9 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
     run.checkpoint = None
     run.long_doc_payload = None
     run._partial_findings = {}
+    run.findings = sorted(run.findings, key=lambda item: item.get("criterion_id") or "")
     run.purge_document()
     refresh(run)
+    if cache_on and data:
+        _store_audit_cache(run, data, language)
     return run

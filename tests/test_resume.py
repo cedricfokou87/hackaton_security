@@ -5,6 +5,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import os
+os.environ.setdefault("AUDIT_CACHE", "0")
+
 from core import config, llm, pipeline
 
 ok = lambda m: print("  OK ", m)

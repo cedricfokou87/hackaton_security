@@ -9,6 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import os
+os.environ.setdefault("AUDIT_CACHE", "0")
+
 from core import config, export, i18n, lawindex, llm, pipeline, pii, security, workflow
 
 ok = lambda m: print("  OK ", m)

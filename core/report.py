@@ -21,7 +21,9 @@ LABELS = {
         "document": "Document",
         "score": "Score global",
         "range": "Fourchette",
-        "method": "Somme poids(conforme) / Somme poids(constats tranchés)",
+        "method": "Somme (poids × valeur) / Somme poids. CONFORME=1, PARTIEL=0,5, NON_CONFORME=0. Poids : critique 4, haute 3, moyenne 2, faible 1.",
+        "score_detail": "{conforme} conformes · {partiel} partiels · {non_conforme} non conformes sur {applicable} applicables",
+        "determinism": "Score déterministe calculé en Python",
         "conforme": "Conforme",
         "ecart": "Écart",
         "indetermine": "Indéterminé",
@@ -76,7 +78,9 @@ LABELS = {
         "document": "Document",
         "score": "Overall score",
         "range": "Range",
-        "method": "Sum of weights(compliant) / Sum of weights(decided findings)",
+        "method": "Sum (weight × value) / Sum of weights. COMPLIANT=1, PARTIAL=0.5, NON_COMPLIANT=0. Weights: critical 4, high 3, medium 2, low 1.",
+        "score_detail": "{conforme} compliant · {partiel} partial · {non_conforme} non-compliant out of {applicable} applicable",
+        "determinism": "Deterministic score computed in Python",
         "conforme": "Compliant",
         "ecart": "Gap",
         "indetermine": "Undetermined",
@@ -213,6 +217,11 @@ def synthesis(model: dict, lang: str = "fr") -> dict:
         "max": score.get("max"),
         "niveau": score.get("niveau_conformite"),
         "compteurs": verdict_counts(model),
+        "score_counts": (model.get("score") or {}).get("counts") or {},
+        "applicable": (model.get("score") or {}).get("applicable"),
+        "scoring_version": (model.get("score") or {}).get("scoring_version"),
+        "deterministic": True,
+        "cache_hit": bool(model.get("cache_hit")),
         "relecteur": model.get("validated_by"),
         "date_lisible": readable_date(model.get("validated_at"), lang),
         "date_iso": model.get("validated_at"),
@@ -408,6 +417,15 @@ def to_pdf(model: dict, lang: str = "fr") -> bytes:
         f"{E(lab['range'])} {E(score.get('min'))} – {E(score.get('max'))} · {E(lab['method'])}",
         small,
     ))
+    counts_score = score.get("counts") or {}
+    if counts_score:
+        story.append(P(E(lab["score_detail"].format(
+            conforme=counts_score.get("conforme", 0),
+            partiel=counts_score.get("partiel", 0),
+            non_conforme=counts_score.get("non_conforme", 0),
+            applicable=score.get("applicable", 0),
+        )), small))
+    story.append(P(E(lab["determinism"] + (f" · {score.get('scoring_version')}" if score.get("scoring_version") else "")), small))
     story.append(Spacer(1, 6))
 
     kpi = [[
@@ -641,6 +659,15 @@ def to_markdown(model: dict, lang: str = "fr") -> str:
         "",
         f"{lab['method']}",
         "",
+        lab["score_detail"].format(
+            conforme=(score.get("counts") or {}).get("conforme", 0),
+            partiel=(score.get("counts") or {}).get("partiel", 0),
+            non_conforme=(score.get("counts") or {}).get("non_conforme", 0),
+            applicable=score.get("applicable", 0),
+        ),
+        "",
+        f"{lab['determinism']} · {score.get('scoring_version') or ''}".strip(" ·"),
+        "",
         f"- {lab['kpi_conforme']} : **{counts['conforme']}**",
         f"- {lab['kpi_ecart']} : **{counts['ecart'] + counts['information_manquante']}**",
         f"- {lab['kpi_indetermine']} : **{counts['indetermine']}**",
@@ -790,6 +817,8 @@ def render_html(model: dict, lang: str = "fr") -> str:
 <p class="score" style="color:{_score_color(score_value)}">{esc(str(score_value))} / 100</p>
 <div class="bar"><span style="width:{width}%;background:{_score_color(score_value)}"></span></div>
 <p>{esc(lab['range'])} {esc(str(score.get('min')))} – {esc(str(score.get('max')))} · {esc(lab['method'])}</p>
+<p>{esc(lab['score_detail'].format(conforme=(score.get('counts') or {}).get('conforme', 0), partiel=(score.get('counts') or {}).get('partiel', 0), non_conforme=(score.get('counts') or {}).get('non_conforme', 0), applicable=score.get('applicable', 0)))}</p>
+<p>{esc(lab['determinism'])} · {esc(str(score.get('scoring_version') or ''))}</p>
 <section class="kpis">
 <div><b>{counts['conforme']}</b><br>{esc(lab['kpi_conforme'])}</div>
 <div><b>{counts['ecart'] + counts['information_manquante']}</b><br>{esc(lab['kpi_ecart'])}</div>
@@ -840,6 +869,13 @@ def to_docx(model: dict, lang: str = "fr") -> bytes:
     doc.add_heading("Score global", 1)
     doc.add_paragraph(f"{score.get('score')} / 100 — {lab['range']} {score.get('min')} – {score.get('max')}")
     doc.add_paragraph(lab["method"])
+    doc.add_paragraph(lab["score_detail"].format(
+        conforme=(score.get("counts") or {}).get("conforme", 0),
+        partiel=(score.get("counts") or {}).get("partiel", 0),
+        non_conforme=(score.get("counts") or {}).get("non_conforme", 0),
+        applicable=score.get("applicable", 0),
+    ))
+    doc.add_paragraph(f"{lab['determinism']} · {score.get('scoring_version') or ''}".strip(" ·"))
     doc.add_heading(lab["summary"], 1)
     table = doc.add_table(rows=1, cols=5)
     table.style = "Light Grid"

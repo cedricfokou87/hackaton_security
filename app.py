@@ -538,6 +538,7 @@ with tab_import:
     c1, c2 = st.columns(2)
     type_choice = c1.selectbox(tr("doc_type"), [tr("auto_type")] + [f"{k} — {i18n.mapped('doctype', k, _lang())}" for k in doctype.TYPES if k != "autre"])
     accept_suspect = c2.checkbox(tr("accept_injection"), help=tr("accept_injection_help"))
+    force_reeval = st.checkbox(tr("force_reeval"), value=False, key="force_reeval")
     selected = sample_by_label.get(pick)
     can_run = (bool(ss.get("uploaded_doc")) or selected is not None) and (demo_mode or _provider_ready(provider)) and not ss.audit_running
     if selected:
@@ -646,7 +647,7 @@ with tab_import:
                 box["run"] = pipeline.run_audit(
                     fname, payload, accept_suspect=accept_suspect, forced_type=forced,
                     on_event=_on_event, pii_enabled=pii_on, cancel_event=cancel,
-                    long_doc_mode="ask",
+                    long_doc_mode="ask", language=_lang(), force_reeval=force_reeval,
                 )
             except Exception as e:
                 box["error"] = str(e)
@@ -779,7 +780,7 @@ with tab_import:
                             forced_type=saved.get("forced_type"),
                             pii_enabled=saved.get("pii_enabled"),
                             on_event=_on_event, cancel_event=cancel,
-                            long_doc_mode=mode,
+                            long_doc_mode=mode, language=_lang(), force_reeval=force_reeval,
                         )
                     except Exception as e:
                         box["error"] = str(e)
@@ -870,6 +871,19 @@ with tab_find:
         m3.metric(tr("undecided"), sc["undecided"])
         m4.metric(tr("todo_metric"), len(todo))
         st.caption(tr("audit_time") + " : " + pipeline.format_audit_duration(getattr(run, "audit_duration_ms", 0), _lang()) + " · " + tr("audit_time_note"))
+        counts = (sc or {}).get("counts") or {}
+        if counts:
+            st.caption(tr(
+                "score_detail",
+                conforme=counts.get("conforme", 0),
+                partiel=counts.get("partiel", 0),
+                non_conforme=counts.get("non_conforme", 0),
+                applicable=(sc or {}).get("applicable", 0),
+                version=(sc or {}).get("scoring_version") or config.SCORING_VERSION,
+            ))
+            st.caption(sc.get("method") or "")
+        if getattr(run, "cache_hit", False):
+            st.info(tr("cache_hit"))
         if (run.security.get("risk") or "aucun") != "aucun" or run.security.get("signals"):
             st.warning(tr("injection_review"))
         if not locked and todo:

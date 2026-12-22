@@ -101,6 +101,7 @@ def build_model(run: AuditRun) -> dict:
         "model": getattr(run, "model", None) or config.MODEL,
         "audited_at": run.created_at, "validated_by": run.workflow["validated_by"], "validated_at": run.workflow["validated_at"],
         "fingerprint": run.workflow["report_fingerprint"], "status": "VALIDÉ", "score": run.score, "counts_by_level": counts,
+        "cache_hit": bool(getattr(run, "cache_hit", False)),
         "security": {"risk": run.security["risk"], "signals": run.security["signals"], "llm_flags": run.security["llm_flags"]},
         "todo": todo, "ok": ok, "dropped": dropped, "items": items, "metrics": run.metrics, "journal": run.journal.to_list(), "disclaimer": DISCLAIMER,
         "workflow_history": run.workflow["history"],

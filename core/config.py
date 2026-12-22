@@ -106,6 +106,11 @@ GEMINI_THINKING_BUDGET = int(os.getenv("GEMINI_THINKING_BUDGET", "-1"))
 # Boucle d'auto-correction des citations (1 essai ciblé après un lot, pour rester rapide)
 MAX_CORRECTION_RETRIES = int(os.getenv("MAX_CORRECTION_RETRIES", "1"))
 EVAL_BATCH_SIZE = int(os.getenv("EVAL_BATCH_SIZE", "8"))
+SCORING_VERSION = "v2"
+LLM_TEMPERATURE = 0.0
+LLM_TOP_P = 1.0
+LLM_TOP_K = 1
+LLM_SEED = 42
 # Réessais Gemini avant bascule de modèle : 2 tentatives, pauses 1 s puis 2 s
 GEMINI_MAX_RETRIES = int(os.getenv("GEMINI_MAX_RETRIES", "2"))
 

@@ -13,6 +13,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import os
+os.environ.setdefault("AUDIT_CACHE", "0")
+
 from core import config, doctype, export, llm, pipeline, prompts, security, workflow
 from core.journal import Journal
 from core.lawindex import ARTICLES, quote_in

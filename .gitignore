@@ -19,3 +19,6 @@ venv/
 # Jeux de données volumineux éventuellement déposés localement (le manifeste reste versionné)
 dataset/*.pdf
 dataset/*.docx
+
+# Cache déterministe des audits (mémoire + disque local, jamais versionné)
+.cache/
