@@ -50,6 +50,25 @@ h1, h2, h3 { font-family: "Fraunces", Georgia, serif; letter-spacing: -0.02em; }
 .diff-after { background: #e8f6ef; border-left: 4px solid #0f6e56; padding: .6rem .8rem; border-radius: 8px; }
 .small-muted { color: #5c675f; font-size: .88rem; }
 div[data-testid="stSidebar"] { background: #f3f0e8; }
+@media (max-width: 768px) {
+  .block-container { padding: 0.75rem; }
+  .hero { padding: 0.9rem 1rem 0.85rem; border-radius: 14px; }
+  .hero h1 { font-size: 1.3rem; }
+  div[data-testid="stTabs"] [role="tablist"] {
+    overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; gap: 0.25rem;
+  }
+  div[data-testid="stTabs"] [role="tablist"] button { white-space: nowrap; }
+  .stButton > button, div[data-testid="stButton"] button, div[data-testid="stFormSubmitButton"] button {
+    min-height: 44px;
+  }
+  .diff-before, .diff-after { margin-bottom: 0.5rem; }
+  .reason-card, .diff-before, .diff-after, blockquote {
+    overflow-wrap: anywhere; word-break: break-word;
+  }
+  div[data-testid="stMetric"] { padding: 0.25rem 0.15rem; }
+  div[data-testid="stMetric"] [data-testid="stMetricValue"] { font-size: 1.15rem; }
+  div[data-testid="stMetric"] [data-testid="stMetricLabel"] { font-size: 0.78rem; }
+}
 </style>
 """, unsafe_allow_html=True)
 
