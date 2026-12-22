@@ -58,7 +58,11 @@ div[data-testid="stSidebar"] { background: #f3f0e8; }
     overflow-x: auto; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; gap: 0.25rem;
   }
   div[data-testid="stTabs"] [role="tablist"] button { white-space: nowrap; }
-  .stButton > button, div[data-testid="stButton"] button, div[data-testid="stFormSubmitButton"] button {
+  .stButton > button, div[data-testid="stButton"] button, div[data-testid="stFormSubmitButton"] button,
+  div[data-testid="stDownloadButton"] button, div[data-testid="stFileUploader"] button,
+  div[data-testid="stTabs"] [role="tab"],
+  [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"],
+  [data-testid="stHeader"] button, [data-testid="stBaseButton-header"] {
     min-height: 44px;
   }
   .diff-before, .diff-after { margin-bottom: 0.5rem; }
