@@ -986,23 +986,43 @@ with tab_report:
             st.metric(tr("provisional"), f"{run.score.get('score')} / 100")
     else:
         mdl = export.build_model(run)
+        lang = _lang()
         st.success(tr("validated_export", by=html.escape(str(mdl["validated_by"])), at=html.escape(str(mdl["validated_at"]))))
         s = mdl["score"]
         k1, k2, k3 = st.columns(3)
         k1.metric(tr("score"), f"{s['score']} / 100")
         k2.metric(tr("level"), str(s.get("niveau_conformite")))
         k3.metric(tr("points"), len(mdl["todo"]))
+        if s.get("score") is not None:
+            st.progress(min(1.0, max(0.0, float(s["score"]) / 100)))
+        from core.report import all_items, decision_label, status_label
+        st.markdown(f"**{tr('summary_table')}**")
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "Code": item["id"],
+                    "Critère": item["label"],
+                    "Verdict": status_label(item["status"], lang),
+                    "Gravité": item.get("niveau"),
+                    "Contrôle": f"{decision_label((item.get('human') or {}).get('decision'), lang)} {(item.get('human') or {}).get('reviewer') or ''}".strip(),
+                }
+                for item in all_items(mdl)
+            ]),
+            hide_index=True,
+            width="stretch",
+        )
         cols = st.columns(len(export.FORMATS))
 
         def log_export(fmt):
             run.journal.add("export", f"Export {fmt.upper()} téléchargé après validation par {run.workflow['validated_by']}.",
                             actor=f"humain:{run.workflow['validated_by']}", resources={"format": fmt})
         for col, (fmt, (name, mime)) in zip(cols, export.FORMATS.items()):
-            data, fname, _ = export.export(run, fmt, log=False)
-            col.download_button(f"⬇ {name}", data, fname, mime, on_click=log_export, args=(fmt,), width="stretch")
+            data, fname, _ = export.export(run, fmt, log=False, lang=lang)
+            label = tr("download_html") if fmt == "html" else f"⬇ {name}"
+            col.download_button(label, data, fname, mime, on_click=log_export, args=(fmt,), width="stretch")
         st.caption(tr("export_caption"))
         with st.expander(tr("preview"), expanded=True):
-            st.markdown(html.escape(export.to_markdown(mdl)).replace("\n", "  \n"))
+            st.html(export.to_html(mdl, lang))
 
 # --------------------------------------------------------------------------- 6. loi
 with tab_law:
