@@ -49,6 +49,12 @@ h1, h2, h3 { font-family: "Fraunces", Georgia, serif; letter-spacing: -0.02em; }
 .diff-before { background: #f8efe8; border-left: 4px solid #c46b3a; padding: .6rem .8rem; border-radius: 8px; }
 .diff-after { background: #e8f6ef; border-left: 4px solid #0f6e56; padding: .6rem .8rem; border-radius: 8px; }
 .small-muted { color: #5c675f; font-size: .88rem; }
+.upload-card {
+  border: 1px solid #e4e0d6; border-radius: 12px; padding: .65rem .85rem; margin: .35rem 0 .6rem;
+  background: #fff;
+}
+.upload-card .name { font-weight: 650; color: #0f3d34; }
+.upload-card .size { color: #5c675f; font-size: .88rem; }
 div[data-testid="stSidebar"] { background: #f3f0e8; }
 @media (max-width: 768px) {
   .block-container { padding: 0.75rem; }
@@ -66,7 +72,7 @@ div[data-testid="stSidebar"] { background: #f3f0e8; }
     min-height: 44px;
   }
   .diff-before, .diff-after { margin-bottom: 0.5rem; }
-  .reason-card, .diff-before, .diff-after, blockquote {
+  .reason-card, .diff-before, .diff-after, blockquote, .upload-card {
     overflow-wrap: anywhere; word-break: break-word;
   }
   div[data-testid="stMetric"] { padding: 0.25rem 0.15rem; }
@@ -79,6 +85,7 @@ div[data-testid="stSidebar"] { background: #f3f0e8; }
 ss = st.session_state
 ss.setdefault("run", None)
 ss.setdefault("uploader_key", 0)
+ss.setdefault("uploaded_doc", None)
 ss.setdefault("flash", None)
 ss.setdefault("live_events", [])
 ss.setdefault("audit_running", False)
@@ -171,6 +178,33 @@ def _rerun_app():
         st.rerun()
 
 
+def _human_size(size: int, lang: str) -> str:
+    size = int(size or 0)
+    if size >= 1024 * 1024:
+        value = size / (1024 * 1024)
+        unit = "MB" if lang == "en" else "Mo"
+    else:
+        value = size / 1024
+        unit = "KB" if lang == "en" else "Ko"
+    text = f"{value:.1f}"
+    if lang != "en":
+        text = text.replace(".", ",")
+    return f"{text} {unit}"
+
+
+def _store_uploaded_doc():
+    uploaded = ss.get(f"up{ss.uploader_key}")
+    if uploaded is None:
+        return
+    data = uploaded.getvalue()
+    ss.uploaded_doc = {"name": uploaded.name, "data": data, "size": len(data)}
+
+
+def _clear_uploaded_doc():
+    ss.uploaded_doc = None
+    ss.uploader_key += 1
+
+
 def reset_session():
     if ss.get("cancel_event") is not None:
         ss.cancel_event.set()
@@ -178,6 +212,7 @@ def reset_session():
     ss.audit_checkpoint = None
     ss.long_doc_payload = None
     ss.uploader_key += 1
+    ss.uploaded_doc = None
     ss.flash = None
     ss.live_events = []
     ss.audit_running = False
@@ -449,12 +484,30 @@ with tab_import:
         sample_labels.append(label)
         sample_by_label[label] = d
     pick = st.selectbox(tr("dataset"), sample_labels, key="dataset_pick")
-    up = st.file_uploader(tr("upload"), type=[e.strip(".") for e in sorted(config.ALLOWED_EXT)], key=f"up{ss.uploader_key}")
+    uploaded_doc = ss.get("uploaded_doc")
+    if uploaded_doc:
+        size_txt = _human_size(uploaded_doc.get("size") or len(uploaded_doc.get("data") or b""), _lang())
+        st.markdown(
+            f'<div class="upload-card"><span>📄</span><span class="name">{html.escape(str(uploaded_doc.get("name") or ""))}</span>'
+            f'<span class="size">{html.escape(tr("uploaded_doc"))} · {html.escape(size_txt)}</span></div>',
+            unsafe_allow_html=True,
+        )
+        st.button(tr("remove_upload"), key="remove_uploaded_doc", on_click=_clear_uploaded_doc)
+    else:
+        uploaded = st.file_uploader(
+            tr("upload"),
+            type=[e.strip(".") for e in sorted(config.ALLOWED_EXT)],
+            key=f"up{ss.uploader_key}",
+            on_change=_store_uploaded_doc,
+        )
+        if uploaded is not None:
+            _store_uploaded_doc()
+            st.rerun()
     c1, c2 = st.columns(2)
     type_choice = c1.selectbox(tr("doc_type"), [tr("auto_type")] + [f"{k} — {i18n.mapped('doctype', k, _lang())}" for k in doctype.TYPES if k != "autre"])
     accept_suspect = c2.checkbox(tr("accept_injection"), help=tr("accept_injection_help"))
     selected = sample_by_label.get(pick)
-    can_run = (up is not None or selected is not None) and (demo_mode or _provider_ready(provider)) and not ss.audit_running
+    can_run = (bool(ss.get("uploaded_doc")) or selected is not None) and (demo_mode or _provider_ready(provider)) and not ss.audit_running
     if selected:
         st.caption(selected.get("summary") or "")
         if selected.get("category") == "pieges_injections":
@@ -485,6 +538,7 @@ with tab_import:
                     ss.flash = tr("flash_stopped")
                 elif not new.stop_reason:
                     ss.uploader_key += 1
+                    ss.uploaded_doc = None
                     ss.flash = tr("flash_done")
                 st.rerun()
         else:
@@ -534,8 +588,9 @@ with tab_import:
             llm_mod.request_cancel(ss.cancel_event)
         # Automatique : ne jamais imposer le type du manifeste. Le type n'est forcé que si l'utilisateur le choisit.
         forced = None if type_choice == tr("auto_type") else type_choice.split(" — ")[0]
-        if up is not None:
-            fname, payload = up.name, up.getvalue()
+        uploaded_doc = ss.get("uploaded_doc")
+        if uploaded_doc:
+            fname, payload = uploaded_doc["name"], uploaded_doc["data"]
         else:
             rel = selected.get("path") or selected.get("file")
             fpath = dataset_root / rel
