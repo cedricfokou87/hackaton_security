@@ -104,6 +104,8 @@ def build_model(run: AuditRun) -> dict:
         "security": {"risk": run.security["risk"], "signals": run.security["signals"], "llm_flags": run.security["llm_flags"]},
         "todo": todo, "ok": ok, "dropped": dropped, "items": items, "metrics": run.metrics, "journal": run.journal.to_list(), "disclaimer": DISCLAIMER,
         "workflow_history": run.workflow["history"],
+        "audit_duration_ms": int(getattr(run, "audit_duration_ms", 0) or 0),
+        "audit_duration_s": float(getattr(run, "audit_duration_s", 0) or 0),
     }
 
 

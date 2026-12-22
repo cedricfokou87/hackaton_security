@@ -63,6 +63,27 @@ class AuditRun:
         self._partial_findings = {}
         self.forced_type = None
         self.accept_suspect = False
+        self.audit_duration_ms = 0
+        self.audit_duration_s = 0.0
+        self._audit_elapsed_before_ms = 0
+        self._audit_started_at = None
+
+    def start_audit_clock(self, prior_ms: int = 0):
+        """Démarre le chronomètre d'analyse. prior_ms = durée active déjà écoulée avant une reprise."""
+        self._audit_elapsed_before_ms = max(0, int(prior_ms or 0))
+        self._audit_started_at = time.monotonic()
+        self.audit_duration_ms = self._audit_elapsed_before_ms
+        self.audit_duration_s = round(self.audit_duration_ms / 1000, 3)
+
+    def freeze_audit_clock(self) -> int:
+        """Arrête le chronomètre. Les relectures humaines ultérieures ne le relancent pas."""
+        if self._audit_started_at is None:
+            return int(self.audit_duration_ms or 0)
+        elapsed = int((time.monotonic() - self._audit_started_at) * 1000)
+        self.audit_duration_ms = self._audit_elapsed_before_ms + max(0, elapsed)
+        self.audit_duration_s = round(self.audit_duration_ms / 1000, 3)
+        self._audit_started_at = None
+        return self.audit_duration_ms
 
     def add_usage(self, u: dict):
         with self._usage_lock:
@@ -87,6 +108,7 @@ class AuditRun:
             "upload": self.upload, "security": self.security, "doctype": self.doctype, "extraction": self.extraction,
             "findings": self.findings, "score": self.score, "metrics": self.metrics, "usage": self.usage,
             "stop_reason": self.stop_reason, "workflow": self.workflow, "journal": self.journal.to_list(),
+            "audit_duration_ms": self.audit_duration_ms, "audit_duration_s": self.audit_duration_s,
         }
 
 
@@ -833,8 +855,10 @@ def compute_metrics(run: AuditRun) -> dict:
         "securite": {"signaux_injection": len(run.security["signals"]), "risque": run.security["risk"],
                      "signalements_modele": len(run.security["llm_flags"])},
         "pii": run.pii,
-        "performance": {"duree_par_etape_ms": steps, "duree_totale_ms": sum(steps.values()), **run.usage,
-                        "fournisseur": run.provider, "modele": run.model, "demo": run.demo},
+        "performance": {"duree_par_etape_ms": steps, "duree_totale_ms": sum(steps.values()),
+                        "audit_duration_ms": int(getattr(run, "audit_duration_ms", 0) or 0),
+                        "audit_duration_s": float(getattr(run, "audit_duration_s", 0) or 0),
+                        **run.usage, "fournisseur": run.provider, "modele": run.model, "demo": run.demo},
         "humain": {"constats_revus": len(hum), "acceptes": hum.count("accepte"), "modifies": hum.count("modifie"), "rejetes": hum.count("rejete"),
                    "taux_revue": round(len(hum) / len(F), 3) if F else None},
     }
@@ -883,10 +907,29 @@ def _build_checkpoint(run: AuditRun) -> dict | None:
         "forced_type": run.forced_type,
         "accept_suspect": run.accept_suspect,
         "pii_enabled": bool((run.pii or {}).get("enabled")),
+        "audit_duration_ms": int(getattr(run, "audit_duration_ms", 0) or 0),
     }
 
 
+def format_audit_duration(duration_ms, lang: str = "fr") -> str:
+    """Durée lisible : 0,4 s ou 18,4 s, puis 1 min 12 s au-delà d'une minute."""
+    ms = max(0, int(duration_ms or 0))
+    seconds = ms / 1000
+    if seconds < 60:
+        text = f"{seconds:.1f}"
+        if lang != "en":
+            text = text.replace(".", ",")
+        return f"{text} s"
+    minutes = int(seconds // 60)
+    rest = int(round(seconds - minutes * 60))
+    if rest == 60:
+        minutes += 1
+        rest = 0
+    return f"{minutes} min {rest} s"
+
+
 def _halt(run: AuditRun, reason: str):
+    run.freeze_audit_clock()
     run.stop_reason = reason
     if run._partial_findings and not run.findings:
         run.findings = [run._partial_findings[c["id"]] for c in CRITERIA if c["id"] in run._partial_findings]
@@ -1002,6 +1045,8 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
     run = AuditRun(filename)
     run.cancel_event = cancel_event
     run.checkpoint = None
+    prior_ms = int((checkpoint or {}).get("audit_duration_ms") or 0)
+    run.start_audit_clock(prior_ms)
     llm.begin_audit()
     if on_event:
         run.journal.on_event = on_event
@@ -1059,6 +1104,7 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
               duration_ms=int((time.time() - t0) * 1000), title="Vérification de l'upload")
         if not up["ok"]:
             run.stop_reason = "upload_refuse"
+            run.freeze_audit_clock()
             return run
         if _stop_if_cancelled():
             return run
@@ -1070,6 +1116,7 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
         except Exception as e:
             J.add("ingestion", f"Document illisible : {e}", status="refus")
             run.stop_reason, run.security["error"] = "document_illisible", llm.redact_secrets(str(e))
+            run.freeze_audit_clock()
             return run
         original_chars = len(text)
         up["pages"], up["chars"] = meta["pages"], original_chars
@@ -1085,6 +1132,7 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
                   "Aucun appel au modèle : l'utilisateur doit choisir une analyse en 2 passes ou une troncature.",
                   status="alerte", title="Document trop long",
                   resources=dict(run.long_doc_info))
+            run.freeze_audit_clock()
             return run
         if original_chars > config.MAX_TEXT_CHARS and long_doc_mode != "split":
             text = text[:config.MAX_TEXT_CHARS]
@@ -1119,6 +1167,7 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             run.stop_reason = "injection_suspecte"
             J.add("securite", "Analyse suspendue : l'utilisateur doit confirmer explicitement pour continuer.", status="refus")
             run.purge_document()
+            run.freeze_audit_clock()
             return run
         if _stop_if_cancelled():
             return run
@@ -1168,6 +1217,7 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
             J.add("type_document", "Document hors périmètre ou type incertain : audit non lancé (choisir le type manuellement).", status="refus")
             run.checkpoint = None
             run.purge_document()
+            run.freeze_audit_clock()
             return run
         label = doctype.TYPES.get(run.doctype["type"], run.doctype["type"])
 
@@ -1238,9 +1288,17 @@ def _run_audit_bound(filename: str, data: bytes, *, accept_suspect: bool = False
 
     p("Score et métriques")
     refresh(run)
+    duration_ms = run.freeze_audit_clock()
     J.add("score", f"Score de conformité : {run.score['score']} (min {run.score['min']}, max {run.score['max']}) ; "
           f"{run.score['undecided']} constat(s) indéterminé(s).", resources={"methode": "pondéré par gravité"},
           title="Score et métriques")
+    J.add(
+        "duree",
+        f"Temps d'audit : {format_audit_duration(duration_ms)} (hors validation humaine).",
+        title="Temps d'audit",
+        resources={"audit_duration_ms": duration_ms, "hors_validation_humaine": True},
+        duration_ms=duration_ms,
+    )
     J.add("etat", "Rapport à l'état BROUILLON : en attente de contrôle et de validation humaine.")
     run.checkpoint = None
     run.long_doc_payload = None

@@ -60,6 +60,8 @@ LABELS = {
         "at": "à",
         "security": "Signalements de sécurité",
         "disclaimer": "Rapport d'aide à l'audit, validé par le relecteur indiqué. Ce document ne constitue pas un avis juridique.",
+        "audit_duration": "Durée de l'audit",
+        "audit_duration_note": "hors validation humaine",
     },
     "en": {
         "title": "Compliance audit report",
@@ -113,6 +115,8 @@ LABELS = {
         "at": "at",
         "security": "Security flags",
         "disclaimer": "Audit support report, validated by the named reviewer. This document is not a legal opinion.",
+        "audit_duration": "Audit duration",
+        "audit_duration_note": "excluding human validation",
     },
 }
 
@@ -215,7 +219,17 @@ def synthesis(model: dict, lang: str = "fr") -> dict:
         "reference_legale": labels(lang)["law"],
         "document": model.get("document"),
         "empreinte": model.get("fingerprint"),
+        "audit_duration_ms": int(model.get("audit_duration_ms") or 0),
+        "audit_duration_label": duration_label(model, lang),
+        "duree_audit_ms": int(model.get("audit_duration_ms") or 0),
+        "duree_audit": duration_label(model, lang),
     }
+
+
+def duration_label(model: dict, lang: str = "fr") -> str:
+    from .pipeline import format_audit_duration
+    shown = format_audit_duration(model.get("audit_duration_ms") or 0, lang)
+    return f"{shown} ({labels(lang)['audit_duration_note']})"
 
 
 # --------------------------------------------------------------------------- PDF fonts
@@ -345,6 +359,8 @@ def to_pdf(model: dict, lang: str = "fr") -> bytes:
          P(f"<b>{E(lab['model'])}</b>", small), P(E(model.get("model")), body)],
         [P(f"<b>{E(lab['fingerprint'])}</b>", small), P(E(str(model.get("fingerprint") or "")[:32]), body),
          P(f"<b>{E(lab['document'])}</b>", small), P(E(model.get("document")), body)],
+        [P(f"<b>{E(lab['audit_duration'])}</b>", small), P(E(duration_label(model, lang)), body),
+         P("", small), P("", body)],
     ]
     meta_table = Table(meta, colWidths=[32 * mm, 53 * mm, 32 * mm, 53 * mm])
     meta_table.setStyle(TableStyle([
@@ -612,6 +628,7 @@ def to_markdown(model: dict, lang: str = "fr") -> str:
         f"| {lab['doctype']} | {model.get('doctype')} |",
         f"| {lab['model']} | {model.get('model')} |",
         f"| {lab['fingerprint']} | `{str(model.get('fingerprint') or '')[:32]}` |",
+        f"| {lab['audit_duration']} | {duration_label(model, lang)} |",
         f"| Statut | {lab['validated']} |",
         "",
         f"> {lab['disclaimer']}",
@@ -766,6 +783,7 @@ def render_html(model: dict, lang: str = "fr") -> str:
 <div><b>{esc(lab['model'])}</b><br>{esc(str(model.get('model') or ''))}</div>
 <div><b>{esc(lab['fingerprint'])}</b><br><code>{esc(str(model.get('fingerprint') or '')[:32])}</code></div>
 <div><b>{esc(lab['document'])}</b><br>{esc(str(model.get('document') or ''))}</div>
+<div><b>{esc(lab['audit_duration'])}</b><br>{esc(duration_label(model, lang))}</div>
 </section>
 <p class="note">{esc(lab['disclaimer'])}</p>
 <h2>{esc(lab['score'])}</h2>
@@ -816,6 +834,7 @@ def to_docx(model: dict, lang: str = "fr") -> bytes:
     doc.add_paragraph(lab["law"])
     doc.add_paragraph(str(model.get("document") or ""))
     doc.add_paragraph(f"{lab['validated']} — {lab['reviewer']} : {model.get('validated_by')} — {readable_date(model.get('validated_at'), lang)}")
+    doc.add_paragraph(f"{lab['audit_duration']} : {duration_label(model, lang)}")
     doc.add_paragraph(lab["disclaimer"])
     score = model.get("score") or {}
     doc.add_heading("Score global", 1)
