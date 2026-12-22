@@ -52,7 +52,7 @@ ok("saisie xAI : libellé propre, statut session, clé transmise au runtime")
 seen = {}
 
 class FakeOpenAI:
-    def __init__(self, api_key=None, base_url=None, timeout=None):
+    def __init__(self, api_key=None, base_url=None, timeout=None, **kwargs):
         seen["api_key"] = api_key
         seen["base_url"] = base_url
         self.chat = self

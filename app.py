@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import config, doctype, export, i18n, lawindex, pipeline, workflow
+from core import config, doctype, export, i18n, lawindex, llm, pipeline, workflow
 from core.pipeline import final_view
 
 st.set_page_config(page_title="Conformité 2024/017 — Agent d'audit", page_icon="⚖️", layout="wide")
@@ -143,16 +143,24 @@ def _publish_session_keys():
     """Publie les clés de session avant le sélecteur, pour un libellé immédiat."""
     keys = _sync_session_keys()
     published = {}
+    sources = {}
     for pid in _KEY_PROVIDERS:
-        published[pid] = keys.get(pid) or _external_key(pid)
-    config.set_runtime(session_keys=published)
+        session_key = keys.get(pid) or ""
+        if session_key:
+            published[pid] = session_key
+            sources[pid] = "session"
+        else:
+            external = _external_key(pid)
+            published[pid] = external
+            sources[pid] = "env" if external else "none"
+    config.set_runtime(session_keys=published, key_sources=sources)
     return keys
 
 
 def _provider_ready(provider: str) -> bool:
     if provider == "custom":
         return bool((ss.get("custom_base_url") or config.base_url_for("custom") or "").strip())
-    return bool(_session_key(provider) or _external_key(provider))
+    return bool(config.resolve_api_key(provider)[0])
 
 
 def _rerun_app():
@@ -185,7 +193,7 @@ def reset_session():
         ss.custom_base_url = ""
     if "custom_model_name" in ss:
         ss.custom_model_name = ""
-    config.set_runtime(provider=None, model=None, demo=None, pii=True, api_key="", base_url="", session_keys={})
+    config.set_runtime(provider=None, model=None, demo=None, pii=True, api_key="", base_url="", session_keys={}, key_sources={})
 
 
 def _status_badge(status: str) -> str:
@@ -264,7 +272,7 @@ with st.sidebar:
         st.success(tr("demo_on"))
     else:
         provider = st.selectbox(tr("provider"), provider_ids, key="provider_select", format_func=lambda k: provider_labels[k] + (
-            "" if config.provider_has_key(k) else tr("key_missing_suffix")))
+            "" if (k == "custom" or config.resolve_api_key(k)[0]) else tr("key_missing_suffix")))
         key_names = {
             "anthropic": "ANTHROPIC_API_KEY",
             "openai": "OPENAI_API_KEY",
@@ -293,8 +301,17 @@ with st.sidebar:
             if env_model and env_model not in models:
                 models = [env_model] + models
             idx = models.index(env_model) if env_model in models else 0
-            model = st.selectbox(tr("model"), models, index=idx, key=f"model_select_{provider}") if models else env_model
-            if provider in {"xai", "openrouter"}:
+            discovered = [m for m in (ss.get(f"models_{provider}") or []) if m]
+            if discovered:
+                models = discovered
+                if env_model and env_model not in models:
+                    models = [env_model] + models
+                idx = models.index(env_model) if env_model in models else 0
+            model_key = f"model_select_{provider}"
+            if models and model_key in ss and ss.get(model_key) not in models:
+                ss[model_key] = models[0]
+            model = st.selectbox(tr("model"), models, index=idx, key=model_key) if models else env_model
+            if provider in {"xai", "openrouter", "groq"}:
                 custom_model = st.text_input(
                     tr("custom_model"),
                     key=f"custom_model_{provider}",
@@ -324,8 +341,11 @@ with st.sidebar:
             ss.api_keys = keys
             ss.api_key_session = ""
             published = dict(config.get_runtime().get("session_keys") or {})
-            published[pid] = ""
-            config.set_runtime(api_key="", session_keys=published)
+            sources = dict(config.get_runtime().get("key_sources") or {})
+            external = _external_key(pid)
+            published[pid] = external
+            sources[pid] = "env" if external else "none"
+            config.set_runtime(api_key="", session_keys=published, key_sources=sources)
 
         typed = st.text_input(
             key_label,
@@ -338,18 +358,29 @@ with st.sidebar:
         ss.api_key_session = ss.api_keys[provider]
         st.button(tr("validate_key"), width="stretch", on_click=_store_typed_key)
         st.button(tr("clear_key"), width="stretch", on_click=_clear_api_key)
-        if ss.api_key_session:
+        _key, key_source = config.resolve_api_key(provider)
+        if key_source == "session":
             st.success(tr("key_active_session"))
-        elif provider != "custom" and _external_key(provider):
+        elif key_source == "env":
             st.success(tr("key_active_env"))
         elif provider != "custom":
             st.warning(tr("key_needed"))
+        if provider != "custom" and key_source != "none" and st.button(tr("load_models"), width="stretch"):
+            loaded = llm.list_accessible_models(provider)
+            if loaded:
+                ss[f"models_{provider}"] = loaded
+                ss["models_notice"] = tr("models_loaded")
+            else:
+                ss["models_notice"] = tr("models_fallback")
+            st.rerun()
+        if ss.get("models_notice") and provider != "demo":
+            st.caption(ss.models_notice)
         if provider == "custom" and not (base_url or "").strip():
             st.warning(tr("base_url_required"))
     pii_on = st.toggle(tr("pii_toggle"), value=True, key="pii_toggle", help=tr("pii_help"))
     config.set_runtime(
         provider=provider, model=model, demo=demo_mode, pii=pii_on,
-        api_key="" if demo_mode else (_session_key(provider) or _external_key(provider)),
+        api_key="" if demo_mode else config.resolve_api_key(provider)[0],
         base_url="" if demo_mode or provider != "custom" else (base_url or ""),
     )
 
@@ -736,7 +767,7 @@ with tab_find:
         m2.metric(tr("level_metric"), str(sc.get("niveau_conformite")))
         m3.metric(tr("undecided"), sc["undecided"])
         m4.metric(tr("todo_metric"), len(todo))
-        if run.security["risk"] in ("élevé", "modéré"):
+        if (run.security.get("risk") or "aucun") != "aucun" or run.security.get("signals"):
             st.warning(tr("injection_review"))
         if not locked and todo:
             if st.button(tr("accept_all"), key="btn_accept_all_step1"):
@@ -746,7 +777,7 @@ with tab_find:
                 n_indet = sum(1 for f in run.findings if f.get("status") == "indetermine")
                 st.warning(tr("accept_warn", n=len(todo)))
                 if run.security["risk"] in ("élevé", "modéré"):
-                    st.warning(tr("accept_injection"))
+                    st.warning(tr("accept_injection_warn"))
                 if n_indet:
                     st.warning(tr("accept_indet", n=n_indet))
                 c_ok, c_no = st.columns(2)

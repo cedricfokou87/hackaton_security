@@ -32,7 +32,7 @@ Pour le document `samples/fiche_injection.txt`, l'audit s'interrompt tant que vo
 | Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` |
 | OpenAI | `OPENAI_API_KEY` | `gpt-4o-mini` |
 | Google Gemini | `GEMINI_API_KEY` ou `GOOGLE_API_KEY` | `gemini-3.5-flash-lite` |
-| Groq | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 
 Dans la barre latérale : désactivez le Mode Démo, choisissez le fournisseur et le modèle. Si la clé manque, l'interface le signale et le Mode Démo reste le filet de sécurité.
 

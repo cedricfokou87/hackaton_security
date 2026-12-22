@@ -38,15 +38,15 @@ PROVIDERS = {
         "label": "Groq (compatible OpenAI)",
         "env_key": "GROQ_API_KEY",
         "base_url": "https://api.groq.com/openai/v1",
-        "default_model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+        "default_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3-32b", "qwen/qwen3.8-27b"],
     },
     "xai": {
         "label": "xAI (Grok)",
         "env_key": "XAI_API_KEY",
         "base_url": "https://api.x.ai/v1",
-        "default_model": os.getenv("XAI_MODEL", "grok-3-mini"),
-        "models": ["grok-3-mini", "grok-3", "grok-4"],
+        "default_model": os.getenv("XAI_MODEL", "grok-4.3"),
+        "models": ["grok-4.3", "grok-4.20", "grok-4.7", "grok-4", "grok-3-mini"],
     },
     "openrouter": {
         "label": "OpenRouter",
@@ -123,6 +123,7 @@ _RUNTIME = {
     "api_key": "",          # clé saisie dans l'interface, mémoire de session uniquement
     "base_url": "",         # URL du fournisseur compatible OpenAI personnalisé
     "session_keys": {},     # clés par fournisseur, mémoire uniquement
+    "key_sources": {},      # session | env | none, aligné sur session_keys
 }
 _THREAD_RUNTIME = threading.local()
 
@@ -174,18 +175,34 @@ def env_api_key(provider: str) -> str:
     return (os.getenv(env_key) or "").strip() if env_key else ""
 
 
-def api_key_for(provider: str) -> str:
-    """Clé de session si elle vise ce fournisseur, sinon variable d'environnement. Jamais journalisée."""
+def resolve_api_key(provider: str) -> tuple[str, str]:
+    """Retourne (clé, source) avec source parmi session, env, none. Jamais journalisée.
+
+    Dès que l'interface a publié key_sources, cette publication fait foi : une clé
+    runtime laissée par le rendu précédent ne peut plus contredire le champ vide.
+    """
     store = _runtime_store()
-    session_keys = store.get("session_keys") or {}
-    session_key = str(session_keys.get(provider) or "").strip()
-    if session_key:
-        return session_key
+    sources = store.get("key_sources") or {}
+    published = store.get("session_keys") or {}
+    if provider in sources:
+        source = sources.get(provider) or "none"
+        key = str(published.get(provider) or "").strip()
+        if source in {"session", "env"} and key:
+            return key, source
+        return "", "none"
     runtime_key = (store.get("api_key") or "").strip()
     runtime_provider = store.get("provider")
-    if runtime_key and (runtime_provider in (None, provider)):
-        return runtime_key
-    return env_api_key(provider)
+    if runtime_key and runtime_provider in (None, provider):
+        return runtime_key, "session"
+    env = env_api_key(provider)
+    if env:
+        return env, "env"
+    return "", "none"
+
+
+def api_key_for(provider: str) -> str:
+    """Clé retenue pour ce fournisseur. Jamais journalisée."""
+    return resolve_api_key(provider)[0]
 
 
 def require_http_base_url(url: str | None) -> str:
@@ -220,7 +237,7 @@ def provider_has_key(provider: str) -> bool:
         return True
     if provider == "custom":
         return bool(base_url_for("custom"))
-    return bool(api_key_for(provider))
+    return bool(resolve_api_key(provider)[0])
 
 
 def detect_provider() -> str:

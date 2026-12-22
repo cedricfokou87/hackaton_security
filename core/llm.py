@@ -203,6 +203,65 @@ def reset_clients():
     _clients.clear()
 
 
+def list_accessible_models(provider: str, timeout: float = 3.0) -> list[str]:
+    """Liste les modèles accessibles par la clé courante. Échec silencieux : liste vide."""
+    key = config.api_key_for(provider)
+    if provider == "custom" and not key:
+        key = "local"
+    if not key:
+        return []
+    try:
+        import httpx
+
+        if provider == "gemini":
+            response = httpx.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": key},
+                timeout=timeout,
+            )
+            if response.status_code >= 400:
+                return []
+            names = []
+            for item in response.json().get("models") or []:
+                name = str(item.get("name") or "")
+                if name.startswith("models/"):
+                    name = name.split("/", 1)[1]
+                if name and name not in names:
+                    names.append(name)
+            return names
+        if provider == "anthropic":
+            response = httpx.get(
+                "https://api.anthropic.com/v1/models",
+                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+                timeout=timeout,
+            )
+        else:
+            base = config.base_url_for(provider)
+            if provider == "openai" and not base:
+                base = "https://api.openai.com/v1"
+            if not base:
+                return []
+            response = httpx.get(
+                base.rstrip("/") + "/models",
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=timeout,
+            )
+        if response.status_code >= 400:
+            return []
+        payload = response.json()
+        rows = payload.get("data") or payload.get("models") or []
+        names = []
+        for item in rows:
+            name = str((item or {}).get("id") or (item or {}).get("name") or "")
+            if name.startswith("models/"):
+                name = name.split("/", 1)[1]
+            if name and name not in names:
+                names.append(name)
+        return names
+    except Exception:
+        return []
+
+
 def _cache_key(provider: str, api_key: str, base_url: str | None = None) -> str:
     digest = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
     return f"{provider}:{digest}:{base_url or ''}:{config.LLM_TIMEOUT_S}"
@@ -422,7 +481,40 @@ def _httpx_timeout():
     return httpx.Timeout(connect=15.0, read=read, write=30.0, pool=15.0)
 
 
+def http_status(exc: Exception) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def is_auth_error(exc: Exception) -> bool:
+    status = http_status(exc)
+    if status in {401, 403}:
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("error code: 401", "error code: 403", "http 401", "http 403", "invalid api key", "incorrect api key"))
+
+
+def is_model_missing(exc: Exception) -> bool:
+    if is_auth_error(exc):
+        return False
+    status = http_status(exc)
+    if status == 404:
+        return True
+    msg = str(exc).lower()
+    return "error code: 404" in msg or "http 404" in msg or "model_not_found" in msg or "does not exist" in msg
+
+
+def _no_retry(exc: Exception) -> bool:
+    return is_auth_error(exc) or is_model_missing(exc) or http_status(exc) in {401, 403, 404}
+
+
 def _is_transient(exc: Exception) -> bool:
+    if _no_retry(exc):
+        return False
     if isinstance(exc, QuotaExceededError):
         return not exc.hard_quota and (exc.retry_after_s is None or exc.retry_after_s <= 20)
     msg = str(exc).lower()
@@ -456,6 +548,18 @@ def _with_retry(fn, *, journal=None, label: str = "appel_modele", cancel_event=N
                 request_cancel(cancel_event)
                 raise AuditCancelled("Audit arrêté par l'utilisateur") from e
             if isinstance(e, QuotaExceededError) and (e.hard_quota or (e.retry_after_s is not None and e.retry_after_s > 20)):
+                raise
+            if _no_retry(e):
+                if journal is not None:
+                    journal.add(
+                        "retry",
+                        f"{label} : arrêt immédiat ({type(e).__name__}), sans nouvel essai.",
+                        status="erreur",
+                        kind="retry",
+                        title="Réessai du modèle",
+                        resources={"tentative": i + 1, "transitoire": False},
+                        duration_ms=int((time.time() - t0) * 1000),
+                    )
                 raise
             transient = _is_transient(e)
             if journal is not None:
@@ -528,7 +632,7 @@ def _openai_compatible_call(system: str, user: str, tool: dict, max_tokens: int,
     cache_key = _cache_key(provider, key, base_url)
     if cache_key not in _clients:
         from openai import OpenAI
-        kwargs = {"api_key": key or None, "timeout": _client_timeout()}
+        kwargs = {"api_key": key or None, "timeout": _client_timeout(), "max_retries": 0}
         if base_url:
             kwargs["base_url"] = base_url
         _clients[cache_key] = OpenAI(**kwargs)
@@ -820,12 +924,12 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                 raise last
             raise LLMError(f"Échec de l'appel Gemini après bascule de modèles : {last}")
     else:
-        def _invoke():
+        def _invoke(candidate):
             try:
                 if provider == "anthropic":
-                    return _anthropic_call(system, user, tool, max_tokens, model, cancel_event=cancel_event)
+                    return _anthropic_call(system, user, tool, max_tokens, candidate, cancel_event=cancel_event)
                 if provider in {"openai", "groq", "xai", "openrouter", "custom"}:
-                    return _openai_compatible_call(system, user, tool, max_tokens, model, provider=provider, cancel_event=cancel_event)
+                    return _openai_compatible_call(system, user, tool, max_tokens, candidate, provider=provider, cancel_event=cancel_event)
                 raise LLMError(f"Fournisseur inconnu : {provider}")
             except AuditCancelled:
                 raise
@@ -835,20 +939,71 @@ def call_tool(system: str, user: str, tool: dict, max_tokens: int = 4000, journa
                 status = getattr(e, "status_code", None)
                 body = str(e)
                 headers = getattr(getattr(e, "response", None), "headers", None)
-                quota = quota_error_from_http(provider, model, status, body, headers)
+                quota = quota_error_from_http(provider, candidate, status, body, headers)
                 if quota is not None and (quota.hard_quota or status == 429 or "429" in body):
                     raise quota from e
                 raise
 
-        try:
-            out, usage = _with_retry(_invoke, journal=journal, label=f"{provider}/{tool['name']}", cancel_event=cancel_event)
-        except QuotaExceededError:
-            raise
-        except LLMError as e:
-            quota = quota_error_from_http(provider, model, 429 if "429" in str(e) else None, str(e))
-            if quota is not None:
-                raise quota from e
-            raise
+        compat = provider in {"openai", "groq", "xai", "openrouter", "custom"}
+        candidates = [model]
+        if compat:
+            for item in (config.PROVIDERS.get(provider) or {}).get("models") or []:
+                if item and item not in candidates:
+                    candidates.append(item)
+        tried = []
+        discovered = False
+        last = None
+        index = 0
+        out = usage = None
+        while index < len(candidates):
+            candidate = candidates[index]
+            index += 1
+            tried.append(candidate)
+            try:
+                out, usage = _with_retry(
+                    lambda candidate=candidate: _invoke(candidate),
+                    journal=journal, label=f"{provider}/{candidate}/{tool['name']}", cancel_event=cancel_event,
+                )
+                model = candidate
+                break
+            except AuditCancelled:
+                raise
+            except QuotaExceededError:
+                raise
+            except Exception as e:
+                last = e
+                if is_auth_error(e) or not compat or not is_model_missing(e):
+                    quota = quota_error_from_http(provider, candidate, 429 if "429" in str(e) else None, str(e))
+                    if quota is not None:
+                        raise quota from e
+                    raise
+                if index >= len(candidates) and not discovered:
+                    discovered = True
+                    for item in list_accessible_models(provider):
+                        if item not in candidates:
+                            candidates.append(item)
+                if index < len(candidates):
+                    nxt = candidates[index]
+                    if journal is not None:
+                        journal.add(
+                            "repli",
+                            f"{candidate} indisponible (404) → bascule automatique sur {nxt}",
+                            status="alerte",
+                            kind="retry",
+                            title="Bascule de modèle",
+                            resources={"modele_indisponible": candidate, "modele_suivant": nxt, "code": "404"},
+                        )
+                    continue
+                label = (config.PROVIDERS.get(provider) or {}).get("label") or provider
+                tried_txt = ", ".join(tried)
+                raise LLMError(
+                    f"Aucun modèle accessible pour {label}. Modèles essayés : {tried_txt}. "
+                    "Choisissez un autre modèle ou un autre fournisseur. / "
+                    f"No accessible model for {label}. Models tried: {tried_txt}. "
+                    "Choose another model or provider."
+                ) from e
+        if out is None:
+            raise LLMError(redact_secrets(f"Échec de l'appel au modèle : {last}"))
 
     if journal is not None:
         journal.add(

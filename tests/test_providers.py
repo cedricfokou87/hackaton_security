@@ -107,7 +107,7 @@ class FakeOpenAI:
     instances = []
     reject_tools = False
 
-    def __init__(self, api_key=None, base_url=None, timeout=None):
+    def __init__(self, api_key=None, base_url=None, timeout=None, **kwargs):
         self.api_key = api_key
         self.base_url = base_url
         self.timeout = timeout
