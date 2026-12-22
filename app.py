@@ -49,12 +49,30 @@ h1, h2, h3 { font-family: "Fraunces", Georgia, serif; letter-spacing: -0.02em; }
 .diff-before { background: #f8efe8; border-left: 4px solid #c46b3a; padding: .6rem .8rem; border-radius: 8px; }
 .diff-after { background: #e8f6ef; border-left: 4px solid #0f6e56; padding: .6rem .8rem; border-radius: 8px; }
 .small-muted { color: #5c675f; font-size: .88rem; }
-.upload-card {
-  border: 1px solid #e4e0d6; border-radius: 12px; padding: .65rem .85rem; margin: .35rem 0 .6rem;
-  background: #fff;
+.upload-file {
+  display: flex; align-items: center; gap: .7rem; min-width: 0;
 }
-.upload-card .name { font-weight: 650; color: #0f3d34; }
-.upload-card .size { color: #5c675f; font-size: .88rem; }
+.upload-file-icon {
+  flex: 0 0 auto; width: 2.3rem; height: 2.3rem; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  background: #e8f6ef; font-size: 1.15rem;
+}
+.upload-file-text { min-width: 0; }
+.upload-file-name {
+  display: block; font-weight: 700; color: #0f3d34; line-height: 1.3;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.upload-file-meta {
+  display: block; margin-top: .28rem; color: #5c675f; font-size: .86rem; line-height: 1.3;
+}
+.upload-ext {
+  display: inline-block; margin-left: .4rem; padding: 0 .4rem; border-radius: 999px;
+  background: #f3f0e8; color: #0f6e56; font-size: .72rem; font-weight: 700; letter-spacing: .03em;
+  vertical-align: middle;
+}
+div[data-testid="stButton"] button[kind="secondary"]:hover {
+  border-color: #0f6e56; color: #0f6e56;
+}
 div[data-testid="stSidebar"] { background: #f3f0e8; }
 @media (max-width: 768px) {
   .block-container { padding: 0.75rem; }
@@ -70,6 +88,10 @@ div[data-testid="stSidebar"] { background: #f3f0e8; }
   [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"],
   [data-testid="stHeader"] button, [data-testid="stBaseButton-header"] {
     min-height: 44px;
+  }
+  @media (max-width: 480px) {
+    div[data-testid="stHorizontalBlock"]:has(.upload-file) { flex-direction: column; align-items: stretch; }
+    div[data-testid="stHorizontalBlock"]:has(.upload-file) div[data-testid="stButton"] button { width: 100%; }
   }
   .diff-before, .diff-after { margin-bottom: 0.5rem; }
   .reason-card, .diff-before, .diff-after, blockquote, .upload-card {
@@ -487,12 +509,22 @@ with tab_import:
     uploaded_doc = ss.get("uploaded_doc")
     if uploaded_doc:
         size_txt = _human_size(uploaded_doc.get("size") or len(uploaded_doc.get("data") or b""), _lang())
-        st.markdown(
-            f'<div class="upload-card"><span>📄</span><span class="name">{html.escape(str(uploaded_doc.get("name") or ""))}</span>'
-            f'<span class="size">{html.escape(tr("uploaded_doc"))} · {html.escape(size_txt)}</span></div>',
-            unsafe_allow_html=True,
-        )
-        st.button(tr("remove_upload"), key="remove_uploaded_doc", on_click=_clear_uploaded_doc)
+        filename = str(uploaded_doc.get("name") or "")
+        ext = Path(filename).suffix.replace(".", "").upper() or "FILE"
+        with st.container(border=True):
+            left, right = st.columns([5, 1.4], vertical_alignment="center")
+            with left:
+                st.markdown(
+                    '<div class="upload-file">'
+                    '<div class="upload-file-icon">📄</div>'
+                    '<div class="upload-file-text">'
+                    f'<span class="upload-file-name">{html.escape(filename)}<span class="upload-ext">{html.escape(ext)}</span></span>'
+                    f'<span class="upload-file-meta">{html.escape(tr("uploaded_doc"))} · {html.escape(size_txt)}</span>'
+                    "</div></div>",
+                    unsafe_allow_html=True,
+                )
+            with right:
+                st.button(tr("remove_upload"), key="remove_uploaded_doc", on_click=_clear_uploaded_doc, width="stretch")
     else:
         uploaded = st.file_uploader(
             tr("upload"),
