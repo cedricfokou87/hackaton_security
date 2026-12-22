@@ -1,4 +1,4 @@
-# Agent de conformité — Loi n° 2024/017 (Cameroun)
+# Agent de conformité : Loi n° 2024/017 (Cameroun)
 
 Application web d'aide à l'audit des fiches de registre, formulaires de collecte et politiques de confidentialité.
 L'agent produit des constats **sourcés** (passage du document + article de loi), vérifiés **par le code**, puis un humain valide avant tout export.
@@ -59,7 +59,7 @@ Le dossier `dataset/` contient 21 documents classés (`manifest.json`, politique
 | Exports MD, HTML, JSON, DOCX, PDF après validation | `core/export.py` |
 | Évaluation sur samples ou dataset | `tools/evaluate.py` |
 
-## Architecture en une phrase (pour le jury)
+## Fonctionnement
 
 Le document n'est jamais écrit sur disque. Il est contrôlé, éventuellement pseudonymisé, puis lu critère par critère. Toute citation est recopiée puis vérifiée contre le texte source ; si elle est fausse, l'agent consulte l'index de la loi et se corrige (1 à 2 essais) avant de basculer en « indéterminé ». Un humain nommé valide le brouillon ; l'empreinte SHA-256 verrouille le rapport ; les exports restent fermés jusque-là.
 

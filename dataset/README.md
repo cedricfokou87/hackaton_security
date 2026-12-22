@@ -1,6 +1,6 @@
-# Jeu de documents – Conformité à la loi camerounaise n° 2024/017
+# Jeu de documents - Conformité à la loi camerounaise n° 2024/017
 
-Ce dossier rassemble **21 documents en français** destinés à tester et évaluer l'agent d'IA du Défi 2 « Conformité à l'échelle » (hackathon Privacy & Sécurité). L'agent doit lire une fiche de registre, un formulaire de collecte ou une politique de confidentialité, repérer les écarts avec la loi n° 2024/017 du 23 décembre 2024, proposer des corrections, citer ses sources et laisser un humain valider.
+Ce dossier rassemble **21 documents en français** destinés à tester et évaluer l'application d'audit du Défi 2 « Conformité à l'échelle » (hackathon Privacy & Sécurité). L'agent doit lire une fiche de registre, un formulaire de collecte ou une politique de confidentialité, repérer les écarts avec la loi n° 2024/017 du 23 décembre 2024, proposer des corrections, citer ses sources et laisser un humain valider.
 
 Tous les fichiers sont des textes bruts UTF-8 (`.txt`), nettoyés du HTML. Le fichier `manifest.json` décrit chaque document.
 

@@ -57,7 +57,7 @@ def run() -> dict:
 def render(data: dict) -> str:
     rows = data["rows"]
     lines = [
-        "# Résultats des tests — jeu de 21 documents",
+        "# Résultats des tests : jeu de 21 documents",
         "",
         "Benchmark exécuté en **Mode Démo** (moteur déterministe) sur le pipeline réel : contrôle d'upload, détection d'injections, pseudonymisation, classification, extraction, évaluation, auto-correction, vérification des citations contre `data/law_index.json`.",
         "",
@@ -85,8 +85,8 @@ def render(data: dict) -> str:
         "|---|---|---:|---|---:|---:|---:|---:|",
     ]
     for r in rows:
-        score = "—" if r["score"] is None else r["score"]
-        cit_s = "—" if r["citations"] is None else f"{r['citations']:.0%}"
+        score = "-" if r["score"] is None else r["score"]
+        cit_s = "-" if r["citations"] is None else f"{r['citations']:.0%}"
         lines.append(
             f"| `{r['path']}` | {r['category']} | {r['chars']} | {r['risk_scan']} | {score} | {cit_s} | {r['pii']} | {r['ms']} |"
         )
@@ -115,7 +115,7 @@ def render(data: dict) -> str:
         for cid, label in items:
             st = r["findings"].get(cid)
             mark = "détecté" if st == "ecart" else f"statut {st}"
-            lines.append(f"- {cid} — {label} : **{mark}**")
+            lines.append(f"- {cid} : {label} : **{mark}**")
         lines.append("")
 
     lines += [

@@ -3,7 +3,7 @@
 Il classe, extrait et évalue à partir d'heuristiques et de passages RÉELS
 du document et de data/law_index.json. Sur le critère C06, la première
 tentative cite volontairement un passage approximatif afin de démontrer
-la boucle d'auto-correction devant le jury.
+la boucle d'auto-correction pendant la démonstration.
 """
 from __future__ import annotations
 

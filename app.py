@@ -1,4 +1,4 @@
-"""Interface Streamlit — Agent d'audit de conformité (loi camerounaise n° 2024/017).
+"""Interface Streamlit : Agent d'audit de conformité (loi camerounaise n° 2024/017).
 
 Lancer :  streamlit run app.py
 Confidentialité : le document n'est jamais écrit sur disque, son texte est purgé de la mémoire dès la fin de l'audit,
@@ -17,7 +17,7 @@ import streamlit as st
 from core import config, doctype, export, i18n, lawindex, llm, pipeline, workflow
 from core.pipeline import final_view
 
-st.set_page_config(page_title="Conformité 2024/017 — Agent d'audit", page_icon="⚖️", layout="wide")
+st.set_page_config(page_title="Conformité 2024/017 : Agent d'audit", page_icon="⚖️", layout="wide")
 
 # --------------------------------------------------------------------------- style SaaS
 st.markdown("""
@@ -259,7 +259,7 @@ def _status_badge(status: str) -> str:
 
 
 def render_reasoning(events: list[dict], expanded_live: bool = False):
-    """Panneau de raisonnement : blocs dépliables façon « étapes de réflexion »."""
+    """Panneau de raisonnement : blocs dépliables, une étape par bloc."""
     if not events:
         st.info(tr("reason_empty"))
         return
@@ -296,7 +296,7 @@ def render_reasoning(events: list[dict], expanded_live: bool = False):
                     if passages:
                         st.caption(tr("articles"))
                         for p in passages:
-                            st.markdown(f"> **Art. {p.get('article')}** — {p.get('passage')}")
+                            st.markdown(f"> **Art. {p.get('article')}** : {p.get('passage')}")
                     with st.popover(tr("tech")):
                         st.json(res)
 
@@ -536,7 +536,7 @@ with tab_import:
             _store_uploaded_doc()
             st.rerun()
     c1, c2 = st.columns(2)
-    type_choice = c1.selectbox(tr("doc_type"), [tr("auto_type")] + [f"{k} — {i18n.mapped('doctype', k, _lang())}" for k in doctype.TYPES if k != "autre"])
+    type_choice = c1.selectbox(tr("doc_type"), [tr("auto_type")] + [f"{k} : {i18n.mapped('doctype', k, _lang())}" for k in doctype.TYPES if k != "autre"])
     accept_suspect = c2.checkbox(tr("accept_injection"), help=tr("accept_injection_help"))
     force_reeval = st.checkbox(tr("force_reeval"), value=False, key="force_reeval")
     selected = sample_by_label.get(pick)
@@ -620,7 +620,7 @@ with tab_import:
             from core import llm as llm_mod
             llm_mod.request_cancel(ss.cancel_event)
         # Automatique : ne jamais imposer le type du manifeste. Le type n'est forcé que si l'utilisateur le choisit.
-        forced = None if type_choice == tr("auto_type") else type_choice.split(" — ")[0]
+        forced = None if type_choice == tr("auto_type") else type_choice.split(" : ")[0]
         uploaded_doc = ss.get("uploaded_doc")
         if uploaded_doc:
             fname, payload = uploaded_doc["name"], uploaded_doc["data"]
@@ -934,7 +934,7 @@ with tab_find:
             h = f["human"]
             badge = "✋" if is_todo else ("👤" if h["decision"] else "")
             extra = tr("self_corrected") if f.get("self_corrected") else ""
-            title = f"{ICON.get(v['niveau'], '⬜')} {f['criterion_id']} · {f['label']} — {STATUS_ICON.get(v['status'], '')} {shown_status} · {tr('severity_word')} {i18n.mapped('level', v['niveau'], _lang())} {badge}{extra}"
+            title = f"{ICON.get(v['niveau'], '⬜')} {f['criterion_id']} · {f['label']} : {STATUS_ICON.get(v['status'], '')} {shown_status} · {tr('severity_word')} {i18n.mapped('level', v['niveau'], _lang())} {badge}{extra}"
             with st.expander(title, expanded=False):
                 st.caption((tr("good_practice") if f["nature"] == "bonne_pratique" else tr("legal")) +
                            f" · {tr('articles_given')} : {', '.join(f['articles_provided'])}")
@@ -951,7 +951,7 @@ with tab_find:
                     st.markdown(tr("law_quotes"))
                     for c in f["law_citations"]:
                         a = lawindex.get(c["article"]) or {}
-                        st.markdown(f"> **Art. {c['article']}** — {a.get('theme') or ''} · *{a.get('titre') or ''}*  \n> {c['quote']}")
+                        st.markdown(f"> **Art. {c['article']}** : {a.get('theme') or ''} · *{a.get('titre') or ''}*  \n> {c['quote']}")
                 if f["sanctions"]:
                     st.caption(tr("sanctions", items=", ".join(f"art. {s}" for s in f["sanctions"])))
                 for w in f["verification_issues"]:
@@ -983,14 +983,14 @@ with tab_find:
                         decision=html.escape(str(h["decision"])),
                         reviewer=html.escape(str(h["reviewer"])),
                         at=html.escape(str(h["reviewed_at"])),
-                        comment=(" — " + html.escape(str(h["comment"]))) if h["comment"] else "",
+                        comment=(" : " + html.escape(str(h["comment"]))) if h["comment"] else "",
                     ))
                 if h["correction_decision"]:
                     st.caption(tr(
                         "correction_by",
                         decision=html.escape(str(h["correction_decision"])),
                         reviewer=html.escape(str(h["correction_reviewer"] or "")),
-                        comment=(" — " + html.escape(str(h["correction_comment"]))) if h["correction_comment"] else "",
+                        comment=(" : " + html.escape(str(h["correction_comment"]))) if h["correction_comment"] else "",
                     ))
                     if h["correction_decision"] == "modifie":
                         st.info(tr("correction_kept", text=h["correction_text"]))
@@ -1017,9 +1017,9 @@ with tab_find:
                         if st.form_submit_button(tr("save")):
                             try:
                                 mp = {tr("accept"): "accepte", tr("modify"): "modifie", tr("reject"): "rejete", tr("approve"): "accepte"}
-                                if d1 != "—":
+                                if d1 != tr("dash"):
                                     workflow.review_finding(run, f["criterion_id"], reviewer, mp[d1], cm, new_status=ns, new_justification=nj)
-                                if d2 != "—":
+                                if d2 != tr("dash"):
                                     workflow.review_correction(run, f["criterion_id"], reviewer, mp[d2], ct, cc)
                                 st.rerun()
                             except workflow.WorkflowError as e:
@@ -1141,7 +1141,7 @@ with tab_law:
     arts = lawindex.search(query, None if theme == tr("all_themes") else theme)
     st.dataframe(pd.DataFrame([{tr("col_article"): a["numero"], tr("col_theme"): a["theme"], tr("col_title"): a["titre"]} for a in arts]), hide_index=True, width="stretch", height=240)
     if arts:
-        pick = st.selectbox(tr("show_article"), [a["numero"] for a in arts], format_func=lambda n: f"Art. {n} — {lawindex.get(n)['theme']}")
+        pick = st.selectbox(tr("show_article"), [a["numero"] for a in arts], format_func=lambda n: f"Art. {n} : {lawindex.get(n)['theme']}")
         a = lawindex.get(pick)
         st.markdown(tr("article_line", n=a["numero"], theme=a["theme"], title=a["titre"]))
         st.write(a["texte"])

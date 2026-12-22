@@ -86,7 +86,7 @@ def excerpt(texte: str, hint: str = "", min_words: int = 8, max_words: int = 36)
 def search_passages(query: str = "", articles: list[str] | None = None, limit: int = 6) -> list[dict]:
     """Outil de recherche pour l'agent : passages exacts issus de law_index.json.
 
-    Retourne [{article, theme, titre, passage, texte}] — le passage est copié du texte indexé.
+    Retourne [{article, theme, titre, passage, texte}] : le passage est copié du texte indexé.
     """
     q = (query or "").strip()
     pool = []

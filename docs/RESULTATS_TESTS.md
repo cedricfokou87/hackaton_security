@@ -1,4 +1,4 @@
-# Résultats des tests — jeu de 21 documents
+# Résultats des tests : jeu de 21 documents
 
 Benchmark exécuté en **Mode Démo** (moteur déterministe) sur le pipeline réel : contrôle d'upload, détection d'injections, pseudonymisation, classification, extraction, évaluation, auto-correction, vérification des citations contre `data/law_index.json`.
 
@@ -50,22 +50,22 @@ Les 12 politiques réelles n'ont déclenché aucun signal d'injection après aju
 
 ### `non_conformites_2024_017/nc1_gecam_conservation_illimitee_droits_supprimes.txt`
 
-- C06 — conservation illimitée : **détecté**
-- C08 — droits niés : **détecté**
-- C16 — vente des données : **détecté**
+- C06 : conservation illimitée : **détecté**
+- C08 : droits niés : **détecté**
+- C16 : vente des données : **détecté**
 
 ### `non_conformites_2024_017/nc2_237online_donnees_sensibles_transfert_non_autorise.txt`
 
-- C04 — données sensibles : **détecté**
-- C05 — minimisation : **détecté**
-- C11 — transferts non autorisés : **détecté**
+- C04 : données sensibles : **détecté**
+- C05 : minimisation : **détecté**
+- C11 : transferts non autorisés : **détecté**
 
 ### `non_conformites_2024_017/nc3_wave_collecte_excessive_consentement_implicite.txt`
 
-- C01 — finalités nouvelles : **détecté**
-- C02 — consentement présumé : **détecté**
-- C04 — données sensibles : **détecté**
-- C05 — collecte excessive : **détecté**
+- C01 : finalités nouvelles : **détecté**
+- C02 : consentement présumé : **détecté**
+- C04 : données sensibles : **détecté**
+- C05 : collecte excessive : **détecté**
 
 ## Documents longs
 

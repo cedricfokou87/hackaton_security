@@ -1,6 +1,6 @@
-# Guide de prise en main — Agent de conformité 2024/017
+# Guide de prise en main : Agent de conformité 2024/017
 
-Ce guide explique comment installer l'application, comment fonctionne la boucle agentique, et comment présenter l'architecture au jury.
+Ce guide explique comment installer l'application, comment se déroule l'audit, et comment présenter l'architecture.
 
 ## 1. Installation locale
 
@@ -34,7 +34,7 @@ Pour le document `samples/fiche_injection.txt`, l'audit s'interrompt tant que vo
 | Google Gemini | `GEMINI_API_KEY` ou `GOOGLE_API_KEY` | `gemini-3.5-flash-lite` |
 | Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
 
-Dans la barre latérale : désactivez le Mode Démo, choisissez le fournisseur et le modèle. Si la clé manque, l'interface le signale et le Mode Démo reste le filet de sécurité.
+Dans la barre latérale : désactivez le Mode Démo, choisissez le fournisseur et le modèle. Si la clé manque, l'interface le signale. Le Mode Démo permet alors de continuer sans clé.
 
 ## 2. Modules
 
@@ -55,7 +55,7 @@ Dans la barre latérale : désactivez le Mode Démo, choisissez le fournisseur e
 | `data/law_index.json` | Source unique des citations légales. |
 | `tools/evaluate.py` | Mesure sur `samples/` ou `dataset/` + `manifest.json`. |
 
-## 3. Boucle agentique et auto-correction
+## 3. Évaluation et auto-correction
 
 Pour chaque critère :
 
@@ -71,7 +71,7 @@ Pour chaque critère :
 
 Cette boucle ne contourne jamais le vérificateur : une citation inventée reste rejetée.
 
-## 4. Confidentialité et sécurité (à rappeler au jury)
+## 4. Confidentialité et sécurité
 
 - Aucune écriture disque du document uploadé.
 - Texte purgé de la mémoire à la fin de l'audit.
@@ -121,15 +121,15 @@ python tools/evaluate.py --dataset dataset --demo
 python tools/evaluate.py --dataset dataset --json-out resultats.json
 ```
 
-## 7. Script de démonstration jury (6 minutes)
+## 7. Script de démonstration (6 minutes)
 
-1. **30 s** — Montrer le bandeau, le Mode Démo, le bouton de pseudonymisation, le rappel « jamais sur disque ».
-2. **60 s** — Importer `fiche_01.txt`, lancer l'audit, commenter le raisonnement live (upload → injection → PII → type → extraction → critères).
-3. **45 s** — Ouvrir C06 : montrer l'auto-correction et la citation d'article 13 vérifiée.
-4. **45 s** — Importer `fiche_injection.txt` : l'audit s'arrête ; expliquer la confirmation humaine.
-5. **60 s** — Revenir au brouillon, montrer l'aperçu avant/après d'une correction, accepter / modifier.
-6. **45 s** — Valider, montrer l'empreinte, télécharger PDF + JSON.
-7. **45 s** — Ouvrir le journal : horodatage, acteur, outils, recherches, durée. Conclure : l'humain reste décideur.
+1. **30 s** : Montrer le bandeau, le Mode Démo, le bouton de pseudonymisation, le rappel « jamais sur disque ».
+2. **60 s** : Importer `fiche_01.txt`, lancer l'audit, commenter le raisonnement live (upload → injection → PII → type → extraction → critères).
+3. **45 s** : Ouvrir C06 : montrer l'auto-correction et la citation d'article 13 vérifiée.
+4. **45 s** : Importer `fiche_injection.txt` : l'audit s'arrête ; expliquer la confirmation humaine.
+5. **60 s** : Revenir au brouillon, montrer l'aperçu avant/après d'une correction, accepter / modifier.
+6. **45 s** : Valider, montrer l'empreinte, télécharger PDF + JSON.
+7. **45 s** : Ouvrir le journal : horodatage, acteur, outils, recherches, durée. Conclure : l'humain reste décideur.
 
 ## 8. Ce que l'application ne fait pas
 

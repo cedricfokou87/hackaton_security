@@ -163,7 +163,7 @@ try:
         page.wait_for_timeout(500)
         page.locator('[data-testid="stExpander"]:visible').filter(has_text="C06").locator("summary").click()
         page.wait_for_timeout(300)
-        assert page.get_by_text("Avant — texte actuel").count() >= 1
+        assert page.get_by_text("Avant : texte actuel").count() >= 1
         assert overflow(page) <= 2
         page.locator('[data-testid="stExpandSidebarButton"]').click()
         page.get_by_label("Relecteur (obligatoire pour valider)").fill("Jury téléphone")
@@ -207,7 +207,7 @@ try:
         page.get_by_role("tab", name="3 · Findings").click()
         page.locator('[data-testid="stExpander"]:visible').filter(has_text="C06").locator("summary").click()
         page.wait_for_timeout(300)
-        assert page.get_by_text("Before — current text").count() >= 1
+        assert page.get_by_text("Before: current text").count() >= 1
         page.locator('[data-testid="stExpandSidebarButton"]').click()
         page.get_by_label("Reviewer (required to validate)").fill("Phone jury")
         page.keyboard.press("Enter")
@@ -228,7 +228,7 @@ try:
         page.get_by_text("Demo mode (no API key)").click()
         page.wait_for_timeout(700)
         page.get_by_label("Provider").click()
-        page.get_by_role("option", name="OpenAI — no key").click()
+        page.get_by_role("option", name="OpenAI: no key").click()
         page.wait_for_timeout(600)
         assert page.get_by_label("API key OpenAI (OPENAI_API_KEY)").count() >= 1
         page.get_by_text("Demo mode (no API key)").click()

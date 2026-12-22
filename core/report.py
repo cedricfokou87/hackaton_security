@@ -10,13 +10,13 @@ from pathlib import Path
 LABELS = {
     "fr": {
         "title": "Rapport d'audit de conformité",
-        "law": "Loi n° 2024/017 du 23 décembre 2024 — Cameroun",
+        "law": "Loi n° 2024/017 du 23 décembre 2024 : Cameroun",
         "validated": "VALIDÉ",
         "draft": "BROUILLON",
         "reviewer": "Relecteur",
         "date": "Date",
         "doctype": "Type de document",
-        "model": "Modèle IA",
+        "model": "Modèle",
         "fingerprint": "Empreinte SHA-256",
         "document": "Document",
         "score": "Score global",
@@ -45,10 +45,10 @@ LABELS = {
         "na": "Non applicables",
         "dropped": "Constats écartés",
         "doc_quote": "Extrait du document",
-        "law_quote": "Art. {article} — Loi n° 2024/017",
+        "law_quote": "Art. {article} : Loi n° 2024/017",
         "correction": "Correction proposée",
         "warning": "Alerte de vérification",
-        "journal": "Annexe — Journal et traçabilité",
+        "journal": "Annexe : Journal et traçabilité",
         "hour": "Heure",
         "actor": "Acteur",
         "step": "Étape",
@@ -67,13 +67,13 @@ LABELS = {
     },
     "en": {
         "title": "Compliance audit report",
-        "law": "Law No. 2024/017 of 23 December 2024 — Cameroon",
+        "law": "Law No. 2024/017 of 23 December 2024, Cameroon",
         "validated": "VALIDATED",
         "draft": "DRAFT",
         "reviewer": "Reviewer",
         "date": "Date",
         "doctype": "Document type",
-        "model": "AI model",
+        "model": "Model",
         "fingerprint": "SHA-256 fingerprint",
         "document": "Document",
         "score": "Overall score",
@@ -102,10 +102,10 @@ LABELS = {
         "na": "Not applicable",
         "dropped": "Findings set aside",
         "doc_quote": "Document excerpt",
-        "law_quote": "Art. {article} — Law No. 2024/017",
+        "law_quote": "Art. {article}, Law No. 2024/017",
         "correction": "Proposed correction",
         "warning": "Verification alert",
-        "journal": "Appendix — Decision log and traceability",
+        "journal": "Appendix: decision log and traceability",
         "hour": "Time",
         "actor": "Actor",
         "step": "Step",
@@ -154,7 +154,7 @@ def labels(lang: str) -> dict:
 def readable_date(value, lang: str = "fr") -> str:
     raw = str(value or "").strip()
     if not raw:
-        return "—"
+        return "-"
     try:
         stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
@@ -168,7 +168,7 @@ def readable_date(value, lang: str = "fr") -> str:
 def decision_label(decision, lang: str = "fr") -> str:
     lab = labels(lang)
     if not decision:
-        return "—"
+        return "-"
     return {"accepte": lab["accepted"], "modifie": lab["modified"], "rejete": lab["rejected"]}.get(decision, decision)
 
 
@@ -414,7 +414,7 @@ def to_pdf(model: dict, lang: str = "fr") -> bytes:
     story.append(bar)
     story.append(Spacer(1, 4))
     story.append(P(
-        f"{E(lab['range'])} {E(score.get('min'))} – {E(score.get('max'))} · {E(lab['method'])}",
+        f"{E(lab['range'])} {E(score.get('min'))} - {E(score.get('max'))} · {E(lab['method'])}",
         small,
     ))
     counts_score = score.get("counts") or {}
@@ -450,7 +450,7 @@ def to_pdf(model: dict, lang: str = "fr") -> bytes:
     for item in all_items(model):
         control = decision_label((item.get("human") or {}).get("decision"), lang)
         reviewer = (item.get("human") or {}).get("reviewer") or ""
-        control_txt = control if control == "—" or not reviewer else f"{control} {lab['by']} {reviewer}"
+        control_txt = control if control == "-" or not reviewer else f"{control} {lab['by']} {reviewer}"
         rows.append([
             P(E(item["id"]), cell),
             P(E(item["label"]), cell),
@@ -478,7 +478,7 @@ def to_pdf(model: dict, lang: str = "fr") -> bytes:
     if (model.get("security") or {}).get("signals"):
         story.append(P(E(lab["security"]), h))
         for signal in model["security"]["signals"]:
-            story.append(P(E(f"{signal.get('gravite')} — {signal.get('description')}"), small))
+            story.append(P(E(f"{signal.get('gravite')} : {signal.get('description')}"), small))
 
     groups = grouped(model)
     sections = (
@@ -499,7 +499,7 @@ def to_pdf(model: dict, lang: str = "fr") -> bytes:
     if groups["dropped"]:
         story.append(P(E(lab["dropped"]), h))
         for item in groups["dropped"]:
-            story.append(P(E(f"{item['id']} — {item['label']}"), body))
+            story.append(P(E(f"{item['id']} : {item['label']}"), body))
 
     story += [Spacer(1, 8), P(E(lab["journal"]), h)]
     j_header = [P(E(x), cell_b) for x in ("#", lab["hour"], lab["actor"], lab["step"], lab["detail"])]
@@ -586,7 +586,7 @@ def _finding_card(item, lab, lang, E, body, small, quote, font, bold):
     human = item.get("human") or {}
     head = ParagraphStyle("fh", fontName=bold, fontSize=10, leading=13, textColor=colors.HexColor("#0F172A"))
     bits = [
-        Paragraph(E(f"{item['id']} — {item['label']}"), head),
+        Paragraph(E(f"{item['id']} : {item['label']}"), head),
         Paragraph(
             E(f"{status_label(item['status'], lang)} · {item.get('niveau')} · {decision_label(human.get('decision'), lang)} {lab['by']} {human.get('reviewer') or ''}"),
             small,
@@ -653,9 +653,9 @@ def to_markdown(model: dict, lang: str = "fr") -> str:
         "",
         "## Score global",
         "",
-        f"**{score.get('score')} / 100** — {score.get('niveau_conformite') or 'n/a'}",
+        f"**{score.get('score')} / 100** : {score.get('niveau_conformite') or 'n/a'}",
         "",
-        f"{lab['range']} : {score.get('min')} – {score.get('max')}",
+        f"{lab['range']} : {score.get('min')} - {score.get('max')}",
         "",
         f"{lab['method']}",
         "",
@@ -693,7 +693,7 @@ def to_markdown(model: dict, lang: str = "fr") -> str:
         for item in groups[key]:
             human = item.get("human") or {}
             lines += [
-                f"### {item['id']} — {item['label']}",
+                f"### {item['id']} : {item['label']}",
                 "",
                 f"**{status_label(item['status'], lang)}** · {item.get('niveau')} · {decision_label(human.get('decision'), lang)} {lab['by']} {human.get('reviewer') or ''}",
                 "",
@@ -744,7 +744,7 @@ def render_html(model: dict, lang: str = "fr") -> str:
             human = item.get("human") or {}
             color = VERDICT_COLOR.get(item["status"], "#0F766E")
             sections.append(f"<article class='card' style='border-left-color:{color}'>")
-            sections.append(f"<h3>{esc(item['id'])} — {esc(item['label'])}</h3>")
+            sections.append(f"<h3>{esc(item['id'])} : {esc(item['label'])}</h3>")
             sections.append(
                 f"<p class='meta'>{esc(status_label(item['status'], lang))} · {esc(str(item.get('niveau') or ''))} · "
                 f"{esc(decision_label(human.get('decision'), lang))} {esc(lab['by'])} {esc(str(human.get('reviewer') or ''))}</p>"
@@ -816,7 +816,7 @@ def render_html(model: dict, lang: str = "fr") -> str:
 <h2>{esc(lab['score'])}</h2>
 <p class="score" style="color:{_score_color(score_value)}">{esc(str(score_value))} / 100</p>
 <div class="bar"><span style="width:{width}%;background:{_score_color(score_value)}"></span></div>
-<p>{esc(lab['range'])} {esc(str(score.get('min')))} – {esc(str(score.get('max')))} · {esc(lab['method'])}</p>
+<p>{esc(lab['range'])} {esc(str(score.get('min')))} - {esc(str(score.get('max')))} · {esc(lab['method'])}</p>
 <p>{esc(lab['score_detail'].format(conforme=(score.get('counts') or {}).get('conforme', 0), partiel=(score.get('counts') or {}).get('partiel', 0), non_conforme=(score.get('counts') or {}).get('non_conforme', 0), applicable=score.get('applicable', 0)))}</p>
 <p>{esc(lab['determinism'])} · {esc(str(score.get('scoring_version') or ''))}</p>
 <section class="kpis">
@@ -862,12 +862,12 @@ def to_docx(model: dict, lang: str = "fr") -> bytes:
     heading.runs[0].font.color.rgb = RGBColor(0x06, 0x5F, 0x46)
     doc.add_paragraph(lab["law"])
     doc.add_paragraph(str(model.get("document") or ""))
-    doc.add_paragraph(f"{lab['validated']} — {lab['reviewer']} : {model.get('validated_by')} — {readable_date(model.get('validated_at'), lang)}")
+    doc.add_paragraph(f"{lab['validated']} : {lab['reviewer']} : {model.get('validated_by')} : {readable_date(model.get('validated_at'), lang)}")
     doc.add_paragraph(f"{lab['audit_duration']} : {duration_label(model, lang)}")
     doc.add_paragraph(lab["disclaimer"])
     score = model.get("score") or {}
     doc.add_heading("Score global", 1)
-    doc.add_paragraph(f"{score.get('score')} / 100 — {lab['range']} {score.get('min')} – {score.get('max')}")
+    doc.add_paragraph(f"{score.get('score')} / 100 : {lab['range']} {score.get('min')} - {score.get('max')}")
     doc.add_paragraph(lab["method"])
     doc.add_paragraph(lab["score_detail"].format(
         conforme=(score.get("counts") or {}).get("conforme", 0),
@@ -895,7 +895,7 @@ def to_docx(model: dict, lang: str = "fr") -> bytes:
             continue
         doc.add_heading(lab[key], 1)
         for item in groups[key]:
-            doc.add_heading(f"{item['id']} — {item['label']}", 2)
+            doc.add_heading(f"{item['id']} : {item['label']}", 2)
             doc.add_paragraph(item.get("justification") or "")
             for quote in item.get("doc_quotes") or []:
                 doc.add_paragraph(f"{lab['doc_quote']} : {quote}")

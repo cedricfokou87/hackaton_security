@@ -298,7 +298,7 @@ def friendly_error(provider: str, status: int | None, body: str) -> str:
         base = "Connexion au fournisseur impossible. Vérifiez le réseau puis relancez l'audit."
     else:
         base = labels.get(status, f"Erreur du fournisseur {provider}.")
-    prefix = f"HTTP {status} — " if status else ""
+    prefix = f"HTTP {status} : " if status else ""
     if detail:
         return redact_secrets(f"{prefix}{base} Détail : {detail[:400]}")
     if not status and body:
