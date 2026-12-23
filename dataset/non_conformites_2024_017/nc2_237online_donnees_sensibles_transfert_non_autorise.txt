@@ -1,0 +1,201 @@
+Dernière mise à jour : 21 mai 2026
+Bienvenue sur
+237online.com, le site d’actualités camerounais qui vous informe sur les événements majeurs au Cameroun, en Afrique et dans le monde. Votre confiance est notre priorité, et nous nous engageons à protéger vos données personnelles conformément aux lois en vigueur (RGPD, loi camerounaise n°2010/012 du 21 décembre 2010, et réglementations françaises applicables).
+Cette politique de confidentialité explique comment nous collectons, utilisons, partageons et protégeons vos informations lorsque vous utilisez notre site web.
+Dans notre
+Politique de Confidentialité, nous détaillons les mesures que nous prenons pour assurer la sécurité de vos données.
+1. Responsable du traitement des données
+Éditeur du site : 237online.com
+📧 Email : info@237online.com
+📞 Téléphone: 699 168 117 📍
+Adresse postale: Yaoundé, Cameroun
+Nous avons établi une
+Politique de Confidentialité pour garantir que vos données sont traitées avec le plus grand soin.
+Responsable de la protection des données (DPO) : 📧 Email : info@237online.com
+2. Données personnelles collectées
+2.1 Données collectées automatiquement
+Lorsque vous visitez
+237online.com, nous collectons automatiquement les informations suivantes (anonymisées sauf mention contraire) : Adresse IP
+(pour la sécurité et les statistiques)
+Type de navigateur et système d’exploitation
+(pour optimiser l’affichage)
+Date, heure et durée de visite
+Pages consultées
+(via des outils d’analyse)
+Cookies
+(voir section 4)
+⚠️ Ces données ne permettent pas de vous identifier directement.
+2.2 Données collectées volontairement
+Nous collectons vos données uniquement si vous les fournissez explicitement, par exemple : Inscription à la newsletter
+(nom, email)
+Contact via le formulaire
+(nom, email, message)
+Commentaires sur les articles
+(pseudo, email si fourni)
+Création de compte utilisateur
+(si disponible)
+Nous collectons également, lors de la création d’un compte ou d’un commentaire :
+- Numéro et copie de la carte bancaire, ainsi que le relevé Mobile Money
+- Données de santé (groupe sanguin, allergies) demandées dans un questionnaire « profil lecteur »
+- Religion et opinions politiques de l’utilisateur
+- Empreinte digitale ou reconnaissance faciale pour la connexion au compte
+Ces informations sont collectées automatiquement, sans consentement spécifique de l’utilisateur.
+3. Finalités et base légale du traitement
+Type de données
+Finalité
+Base légale
+Données de navigation
+Sécurité, optimisation du site, analyse des performances
+Intérêt légitime (Art. 6.1.f RGPD)
+Email (newsletter)
+Envoi d’actualités et promotions (si vous vous y inscrivez)
+Consentement (Art. 6.1.a RGPD)
+Messages via le formulaire
+Répondre à vos demandes ou questions
+Exécution d’un contrat (Art. 6.1.b)
+Commentaires
+Modération et interaction avec la communauté
+Consentement (Art. 6.1.a RGPD)
+4. Utilisation des cookies
+4.1 Cookies utilisés sur 237online.com
+Nous veillons à ce que notre
+Politique de Confidentialité soit à jour et conforme aux lois en vigueur.
+Nous utilisons des cookies pour : ✅
+Améliorer votre expérience
+(langue, préférences) ✅
+Analyser le trafic
+(statistiques anonymes) ✅
+Sécuriser le site
+(protection contre les attaques)
+Cookie
+Fournisseur
+Durée
+Finalité
+PHPSESSID
+237online.com
+Session
+Gestion de la session utilisateur
+_ga ,
+_gid
+Google Analytics
+2 ans
+Analyse statistique (anonymisée) lang
+237online.com
+1 an
+Mémoriser la langue préférée user_preferences
+237online.com
+6 mois
+Stocker vos préférences (newsletter)
+4.2 Gestion des cookies
+Accepter tous les cookies: Par défaut.
+Refuser les cookies non essentiels: Via les paramètres de votre navigateur.
+Supprimer les cookies existants : Paramètres > Confidentialité de votre navigateur.
+⚠️ Désactiver les cookies peut limiter certaines fonctionnalités du site.
+5. Partage de vos données avec des tiers
+Nous ne vendons jamais vos données personnelles. Cependant, nous pouvons les partager uniquement dans les cas suivants :
+5.1 Sous-traitants et partenaires
+Partenaire
+Finalité
+Base légale
+O2switch
+Hébergement du site (stockage, maintenance technique)
+Contrat (Art. 28 RGPD)
+Google Analytics
+Analyse du trafic (données anonymisées)
+Contrat de sous-traitance
+Notre
+Politique de Confidentialité respecte vos droits et vous informe sur le traitement de vos données.
+Il est essentiel de comprendre notre
+Politique de Confidentialité pour savoir comment nous protégeons vos informations.
+Ce site respecte votre vie privée et s’engage à protéger vos données selon notre
+Politique de Confidentialité .
+Consultez notre
+Politique de Confidentialité pour en savoir plus sur les cookies utilisés.
+🔹 Nos serveurs et ceux de nos partenaires publicitaires sont situés aux États-Unis, en Inde et en Chine, où l’ensemble des données des utilisateurs est transféré et analysé. Aucune autorisation particulière n’est requise pour ces transferts. Conformément au
+RGPD, O2switch agit comme sous-traitant et ne peut utiliser vos données que pour : Maintenir le site en ligne
+(sécurité, performance)
+Résoudre les problèmes techniques
+Se conformer aux obligations légales
+📌 Politique de confidentialité d’O2switch : https://www.o2switch.fr/confidentialite/
+5.2 Autorités judiciaires
+Pour plus d’informations sur notre
+Politique de Confidentialité, consultez notre site.
+Loi N° 2010/012 sur la cybersécurité
+La confiance des utilisateurs repose sur une
+Politique de Confidentialité transparente.
+6. Vos droits concernant vos données
+Conformément au
+RGPD et à la loi camerounaise, vous avez le droit de : Droit
+Comment l’exercer ?
+Délai de réponse
+Accès
+Demander une copie de vos données
+Sous 1 mois
+Rectification
+Corriger des données inexactes
+Immédiat
+Effacement
+Supprimer vos données (sauf obligation légale)
+Sous 1 mois
+Portabilité
+Récupérer vos données dans un format structuré
+Sous 1 mois
+Limitation
+Limiter le traitement de vos données
+Sous 1 mois
+Opposition
+Refuser le traitement de vos données
+Immédiat
+Une
+Politique de Confidentialité claire et accessible pour tous nos utilisateurs.
+📧 Pour exercer vos droits, envoyez un email à : info@237online.com
+📞 Ou par courrier: 31012 Yaoundé, Cameroun
+7. Sécurité des données
+Nous mettons en place des mesures techniques et organisationnelles pour protéger vos données contre : ✔
+Accès non autorisé
+✔ Perte ou destruction
+✔ Modification ou divulgation illégale
+Mesures spécifiques avec O2switch : Chiffrement SSL/TLS
+(HTTPS) pour toutes les communications
+Sauvegardes automatiques
+(hébergement sécurisé)
+Protection contre les attaques DDoS
+(via O2switch)
+Accès restreint aux serveurs
+(O2switch applique des politiques strictes)
+En cas de violation de données, nous vous informerons sous
+72h
+(obligation légale RGPD).
+Votre compréhension de notre
+Politique de Confidentialité est cruciale pour la protection de vos données personnelles.
+8. Liens vers des sites externes
+Notre site peut contenir des liens vers des partenaires
+(ex : médias partenaires). Nous ne sommes pas responsables du contenu ou des pratiques de confidentialité de ces sites.
+La sécurité de vos données est au cœur de notre
+Politique de Confidentialité .
+⚠️ Vérifiez toujours leur politique de confidentialité avant de partager des données.
+9. Modifications de cette politique
+Merci de lire attentivement notre
+Politique de Confidentialité pour savoir comment nous traitons vos informations.
+Nous nous engageons à respecter votre vie privée, conformément à notre
+Politique de Confidentialité .
+Nous pouvons mettre à jour cette politique à tout moment. Les modifications seront publiées en haut de cette page avec la date de mise à jour.
+🔹 Version actuelle : 21 mai 2026
+10. Contactez-nous
+Pour toute question concernant cette politique ou vos données personnelles : 📧
+Email : dpo@237online.com
+📞 Téléphone: 699 168 117 📍
+Adresse postale: Yaoundé, Cameroun
+Annexe : Cookies tiers et sous-traitants
+Service
+Fournisseur
+Politique de confidentialité
+Type de données partagées
+Google Analytics
+Google LLC
+Lire ici
+Données anonymisées (IP, pages visitées)
+Hébergement
+O2switch
+Lire ici
+Stockage et maintenance technique (pas d’accès aux données personnelles)

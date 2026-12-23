@@ -61,19 +61,19 @@ FIX40 = ("(1) Toute personne concernée a le droit de s'opposer à tout moment a
 # Article 44 : le (2) manquait dans law_source ? (déjà complet) ; article 39/42 complets.
 
 STRUCT = [
- (1, 4, "Titre I – Dispositions générales > Chapitre I – De l'objet et du champ d'application"),
- (5, 5, "Titre I – Dispositions générales > Chapitre II – Des définitions"),
- (6, 18, "Titre II – Du régime juridique du traitement > Chapitre I – Des principes du traitement"),
- (19, 19, "Titre II – Du régime juridique du traitement > Chapitre II – Des formalités préalables"),
- (20, 35, "Titre II – Du régime juridique du traitement > Chapitre III – Des obligations du responsable du traitement et du sous-traitant"),
- (36, 36, "Titre II – Du régime juridique du traitement > Chapitre IV – De l'interconnexion des fichiers"),
- (37, 47, "Titre III – Des droits de la personne concernée"),
- (48, 52, "Titre IV – Des interdictions en matière de traitement"),
- (53, 53, "Titre V – De l'Autorité de protection des données à caractère personnel"),
- (54, 61, "Titre VI – Des sanctions > Chapitre I – Des sanctions administratives"),
- (62, 62, "Titre VI – Des sanctions > Chapitre II – Sanctions civiles et pénales > Section I – Sanctions civiles"),
- (63, 71, "Titre VI – Des sanctions > Chapitre II – Sanctions civiles et pénales > Section II – Sanctions pénales"),
- (72, 75, "Titre VII – Dispositions diverses, transitoires et finales"),
+ (1, 4, "Titre I - Dispositions générales > Chapitre I - De l'objet et du champ d'application"),
+ (5, 5, "Titre I - Dispositions générales > Chapitre II - Des définitions"),
+ (6, 18, "Titre II - Du régime juridique du traitement > Chapitre I - Des principes du traitement"),
+ (19, 19, "Titre II - Du régime juridique du traitement > Chapitre II - Des formalités préalables"),
+ (20, 35, "Titre II - Du régime juridique du traitement > Chapitre III - Des obligations du responsable du traitement et du sous-traitant"),
+ (36, 36, "Titre II - Du régime juridique du traitement > Chapitre IV - De l'interconnexion des fichiers"),
+ (37, 47, "Titre III - Des droits de la personne concernée"),
+ (48, 52, "Titre IV - Des interdictions en matière de traitement"),
+ (53, 53, "Titre V - De l'Autorité de protection des données à caractère personnel"),
+ (54, 61, "Titre VI - Des sanctions > Chapitre I - Des sanctions administratives"),
+ (62, 62, "Titre VI - Des sanctions > Chapitre II - Sanctions civiles et pénales > Section I - Sanctions civiles"),
+ (63, 71, "Titre VI - Des sanctions > Chapitre II - Sanctions civiles et pénales > Section II - Sanctions pénales"),
+ (72, 75, "Titre VII - Dispositions diverses, transitoires et finales"),
 ]
 THEMES = {
  **{n: "champ d'application" for n in (1, 2, 3, 4)}, 5: "définitions",

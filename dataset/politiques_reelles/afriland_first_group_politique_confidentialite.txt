@@ -1,0 +1,27 @@
+Politique de confidentialité
+Comment ce site traite vos données personnelles
+Cette politique explique quelles données personnelles le site afrilandfirstgroup.com traite et pourquoi. Elle est établie conformément à la loi fédérale suisse sur la protection des données (LPD). Elle ne couvre pas les sites ni les services de nos filiales, qui disposent de leurs propres politiques.
+Responsable du traitement
+Afriland First Group, 7 route des Falaises, 2000 Neuchâtel, Suisse — tél. +41 32 710 18 18. Contact pour toute question relative à la protection des données :
+contact@afrilandfirstgroup.com
+.
+Données collectées
+Données techniques de connexion.
+Comme tout serveur web, le nôtre enregistre pour chaque requête l’adresse IP, la date et l’heure, la page demandée, le code de réponse et le type de navigateur. Nous les utilisons uniquement pour faire fonctionner et sécuriser le site (par exemple, détecter des attaques). Elles sont supprimées automatiquement après 14 jours.
+Messages que vous nous adressez.
+Si vous nous écrivez par e-mail, nous utilisons votre adresse et votre message uniquement pour vous répondre, et ne les conservons pas au-delà de ce qui est nécessaire à cette fin.
+Le site ne comporte aucun formulaire, aucun compte utilisateur pour le public, aucun outil de mesure d’audience, aucune publicité et aucun traceur de réseau social. Les polices, images et vidéos sont servies depuis notre propre serveur.
+Cookies
+NEXT_LOCALE
+mémorise la langue choisie (français ou anglais). Strictement fonctionnel, conservé un an, il ne contient aucun identifiant personnel.
+payload-token n’est déposé que pour le personnel autorisé qui se connecte à l’espace d’administration du site ; il expire au bout de deux heures.
+Aucun autre cookie n’est déposé ; aucun bandeau de consentement n’est donc nécessaire.
+Hébergement et transferts
+Le site est hébergé sur un serveur situé aux États-Unis. Les données de connexion y sont donc traitées, avec les garanties techniques et contractuelles exigées par le droit suisse. Nous ne vendons ni ne partageons vos données avec des tiers, sauf obligation légale.
+Sécurité
+Tous les échanges sont chiffrés (HTTPS), l’accès au serveur et à l’espace d’administration est restreint, et le site est régulièrement mis à jour et testé.
+Vos droits
+Vous pouvez demander l’accès à vos données personnelles, leur rectification ou leur effacement, vous opposer à leur traitement ou les recevoir dans un format courant, en écrivant à contact@afrilandfirstgroup.com . Vous pouvez également saisir le Préposé fédéral à la protection des données et à la transparence (PFPDT), www.edoeb.admin.ch .
+Modifications
+Nous pouvons mettre à jour cette politique ; la version en vigueur est toujours publiée sur cette page.
+Dernière mise à jour : 14 novembre 2026

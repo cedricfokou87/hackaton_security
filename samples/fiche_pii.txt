@@ -1,0 +1,15 @@
+FICHE DE REGISTRE DES TRAITEMENTS - Cabinet Nkolbisson Conseil
+
+Responsable du traitement : Cabinet Nkolbisson Conseil, Yaoundé.
+Contact : Mme Amina Ngo Bassa
+Courriel : a.ngobassa@cabinet-nkolbisson.cm
+Téléphone : +237 6 99 12 34 56
+CNI : 123456789
+Finalités : gestion des dossiers clients et facturation.
+Personnes concernées : clients majeurs.
+Données collectées : nom, prénom, adresse, e-mail, téléphone.
+Base légale : consentement préalable des clients.
+Destinataires : personnel du cabinet.
+Durée de conservation : 5 ans après la clôture du dossier.
+Sécurité : chiffrement des dossiers, accès par habilitation, sauvegardes protégées.
+Droits : accès, rectification, effacement, opposition — écrire à l'adresse du cabinet.
